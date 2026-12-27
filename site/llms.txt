@@ -1,0 +1,48 @@
+# Bleeds (bleeds.wynter.ai)
+
+> A 5.5 MB pure-Blood local SQLite task graph for AI coding agents. Drop-in replacement for Beads (`bd`) with zero background daemon, 6.5 ms ready queries, linear OS file locks, and atomic multi-agent task claims.
+
+## Quick Install (macOS Apple Silicon)
+
+```sh
+curl -fsSL https://bleeds.wynter.ai/install.sh | sh
+```
+
+Install as a drop-in replacement for `bd` (safely preserves any existing `bd` at `~/.local/bin/bd-dolt`):
+
+```sh
+curl -fsSL https://bleeds.wynter.ai/install.sh | sh -s -- --as-bd
+```
+
+Build from source on Linux or macOS with Blood:
+
+```sh
+git clone https://github.com/WynterJones/bleeds.git && cd bleeds && blood build -o ./bleeds
+```
+
+## Key Pages
+
+- [Home & Psychoscript Overview](https://bleeds.wynter.ai/)
+- [Bleeds vs Beads (bd)](https://bleeds.wynter.ai/vs-beads/)
+- [Install & CLI Reference](https://bleeds.wynter.ai/docs/)
+- [Docs for AI Agents (Claude Code, Codex, AGENTS.md)](https://bleeds.wynter.ai/agents/)
+
+## Core Agent Loop
+
+```sh
+bd prime                             # Inject open/ready tasks + project memories on session start
+bd ready --lanes --json              # List unblocked work + non-overlapping file lanes for parallel agents
+bd create "Fix auth bug" -p1 -tbug --lane auth --paths "src/auth/**"
+bd update <id> --claim --actor claude
+bd close <id> --reason "Verified"
+bd doctor --json                     # Check DAG cycles, orphan deps, and SQLite health
+```
+
+## Key Verified Metrics (80-Issue Repo Benchmark, Median of 7 Runs)
+
+- Binary size: 5.54 MB single native binary (vs 144.2 MB Go `bd` + Dolt)
+- Background daemon RAM: 0 MB (vs 545 MB `dolt sql-server`)
+- `status --json`: 6.4 ms (vs 380.7 ms — 60x faster)
+- `ready --limit 25 --json`: 6.8 ms (vs 223.9 ms — 33x faster)
+- `ready --lanes --json`: 6.7 ms (vs 823.3 ms — 122x faster)
+- Concurrency: 16 parallel OS processes racing `--claim` produce 1 winner, 15 clean rejects, 0 lock errors, 0 corruption

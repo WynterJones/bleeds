@@ -1,0 +1,419 @@
+namespace bleeds
+
+// ============================================================================
+// Deterministic Work Lanes & Path-Overlap Analysis (ported from Farmwork lanes)
+// ============================================================================
+
+pub fn ascii_lower_str(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let n = s.len()
+    let i: u64 = 0
+    while i < n {
+        let b = s.byte(i)
+        if b >= 65 && b <= 90 {
+            out.push_byte(b + 32)
+        } else {
+            out.push_byte(b)
+        }
+        i += 1
+    }
+    out.to_str() ?? s.clone()
+}
+
+priv fn trim_quotes(s: str) -> str {
+    let cur = s.trim()
+    let start: u64 = 0
+    let end: u64 = cur.len()
+    while start < end {
+        let b = cur.byte(start)
+        if b == 96 || b == 34 || b == 39 {
+            start += 1
+        } else {
+            break
+        }
+    }
+    while end > start {
+        let b = cur.byte(end - 1)
+        if b == 96 || b == 34 || b == 39 {
+            end -= 1
+        } else {
+            break
+        }
+    }
+    cur[start..end].clone()
+}
+
+pub fn normalize_lane_path(raw: str) -> str {
+    let stripped = trim_quotes(raw)
+    if stripped.is_empty() {
+        return ""
+    }
+    let out = std.bytes.Bytes.with_capacity(stripped.len())
+    let prev_slash = false
+    let n = stripped.len()
+    let i: u64 = 0
+    while i < n {
+        let b = stripped.byte(i)
+        let ch = if b == 92 { 47 } else { b }
+        if ch == 47 {
+            if !prev_slash {
+                out.push_byte(47)
+                prev_slash = true
+            }
+        } else {
+            out.push_byte(ch)
+            prev_slash = false
+        }
+        i += 1
+    }
+    let clean = out.to_str() ?? stripped
+    if clean == "." || clean == "./" || clean == "/" {
+        return "."
+    }
+    while clean.starts_with("./") {
+        clean = clean[2..clean.len()].clone()
+    }
+    if clean.is_empty() || clean == "." {
+        return "."
+    }
+    while clean.len() > 1 && clean.ends_with("/") {
+        clean = clean[0..(clean.len() - 1)].clone()
+    }
+    if clean.is_empty() { "." } else { clean }
+}
+
+priv fn strip_trailing_glob(p: str) -> str {
+    let base = p.clone()
+    while base.ends_with("/**") || base.ends_with("/*") {
+        if base.ends_with("/**") {
+            base = base[0..(base.len() - 3)].clone()
+        } else {
+            base = base[0..(base.len() - 2)].clone()
+        }
+    }
+    if base.is_empty() { "." } else { base }
+}
+
+priv fn is_root_path(p: str) -> bool {
+    p == "." || p == "*" || p == "**"
+}
+
+priv fn prefix_before_star(p: str) -> str {
+    let idx = p.find("*") catch { std.NotFound { .. } => p.len() }
+    let pref = p[0..idx].clone()
+    while !pref.is_empty() && pref.ends_with("/") {
+        pref = pref[0..(pref.len() - 1)].clone()
+    }
+    pref
+}
+
+priv fn last_slash_idx(p: str) -> Option<u64> {
+    let i = p.len()
+    while i > 0 {
+        i -= 1
+        if p.byte(i) == 47 {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn dir_part(p: str) -> str {
+    match last_slash_idx(p) {
+        .Some(idx) => p[0..idx].clone()
+        .None => "."
+    }
+}
+
+priv fn file_part(p: str) -> str {
+    match last_slash_idx(p) {
+        .Some(idx) => p[(idx + 1)..p.len()].clone()
+        .None => p.clone()
+    }
+}
+
+priv fn ext_suffix(name: str) -> Option<str> {
+    let i = name.len()
+    while i > 0 {
+        i -= 1
+        let b = name.byte(i)
+        if b == 46 {
+            if i + 1 < name.len() {
+                return .Some(name[i..name.len()].clone())
+            }
+            return .None
+        }
+        if b == 42 || b == 47 {
+            return .None
+        }
+    }
+    .None
+}
+
+priv fn glob_matches_bytes(pat: str, text: str, pi: u64, ti: u64) -> bool {
+    if pi == pat.len() {
+        return ti == text.len()
+    }
+    if pat.byte(pi) == 42 {
+        if pi + 1 < pat.len() && pat.byte(pi + 1) == 42 {
+            let next_pi = if pi + 2 < pat.len() && pat.byte(pi + 2) == 47 {
+                pi + 3
+            } else {
+                pi + 2
+            }
+            if glob_matches_bytes(pat, text, next_pi, ti) {
+                return true
+            }
+            let cur = ti
+            while cur < text.len() {
+                cur += 1
+                if glob_matches_bytes(pat, text, next_pi, cur) {
+                    return true
+                }
+            }
+            return false
+        }
+        if glob_matches_bytes(pat, text, pi + 1, ti) {
+            return true
+        }
+        let cur = ti
+        while cur < text.len() && text.byte(cur) != 47 {
+            cur += 1
+            if glob_matches_bytes(pat, text, pi + 1, cur) {
+                return true
+            }
+        }
+        return false
+    }
+    if ti < text.len() && pat.byte(pi) == text.byte(ti) {
+        return glob_matches_bytes(pat, text, pi + 1, ti + 1)
+    }
+    false
+}
+
+priv fn literal_matches_glob(lit: str, glob: str) -> bool {
+    if glob_matches_bytes(glob, lit, 0, 0) {
+        return true
+    }
+    if glob.starts_with("$lit/") {
+        return true
+    }
+    if glob.contains("**") {
+        let prefix = prefix_before_star(glob)
+        if prefix.is_empty() || lit == prefix || lit.starts_with("$prefix/") {
+            return true
+        }
+    }
+    let base = strip_trailing_glob(glob)
+    if !base.contains("*") && (lit == base || lit.starts_with("$base/")) {
+        return true
+    }
+    false
+}
+
+pub fn paths_overlap(path_a: str, path_b: str) -> bool {
+    let a = normalize_lane_path(path_a)
+    let b = normalize_lane_path(path_b)
+    if a.is_empty() || b.is_empty() {
+        return false
+    }
+    if is_root_path(a) || is_root_path(b) || a == b {
+        return true
+    }
+    let base_a = strip_trailing_glob(a)
+    let base_b = strip_trailing_glob(b)
+    if is_root_path(base_a) || is_root_path(base_b) {
+        return true
+    }
+    let a_wild = base_a.contains("*")
+    let b_wild = base_b.contains("*")
+
+    if !a_wild && !b_wild {
+        return base_a == base_b || base_b.starts_with("$base_a/") || base_a.starts_with("$base_b/")
+    }
+    if !a_wild && b_wild {
+        return literal_matches_glob(base_a, base_b)
+    }
+    if a_wild && !b_wild {
+        return literal_matches_glob(base_b, base_a)
+    }
+
+    let pref_a = prefix_before_star(base_a)
+    let pref_b = prefix_before_star(base_b)
+    if base_a.contains("**") || base_b.contains("**") {
+        if pref_a.is_empty() || pref_b.is_empty() {
+            return true
+        }
+        return pref_a == pref_b || pref_a.starts_with("$pref_b/") || pref_b.starts_with("$pref_a/")
+    }
+
+    let dir_a = dir_part(base_a)
+    let dir_b = dir_part(base_b)
+    if !dir_a.contains("*") && !dir_b.contains("*") && dir_a != dir_b {
+        return false
+    }
+
+    let ext_a = ext_suffix(file_part(base_a))
+    let ext_b = ext_suffix(file_part(base_b))
+    if ext_a is .Some(ea) {
+        if ext_b is .Some(eb) {
+            if ea != eb {
+                return false
+            }
+        }
+    }
+    true
+}
+
+// Parse a `Key: value` line while stripping optional bullet (`- `, `* `) and markdown `**` ONLY around the key.
+// Crucially preserves `**` globs inside path values (e.g. `Paths: src/**/foo`).
+priv fn extract_key_value_line(line: str, want_key_lower: str) -> Option<str> {
+    let s = line.trim()
+    if s.starts_with("- ") || s.starts_with("* ") {
+        s = s[2..s.len()].trim()
+    }
+    let colon = s.find(":") catch { std.NotFound { .. } => return .None }
+    let key_part = s[0..colon].clone()
+    let raw_key = key_part.replace("**", "").trim()
+    if ascii_lower_str(raw_key) != want_key_lower {
+        return .None
+    }
+    let val = s[(colon + 1)..s.len()].trim()
+    // Strip optional closing `**` right after the colon (e.g. `**Paths:** src/**/foo`)
+    let clean_val = if val.starts_with("**") && !val.starts_with("**/") && val != "**" {
+        val[2..val.len()].trim()
+    } else {
+        val
+    }
+    .Some(move clean_val)
+}
+
+pub fn extract_lane_metadata(text: str) -> LaneMeta {
+    let lane = ""
+    let paths: Vec<str> = []
+    let seen: Set<str> = Set.new()
+
+    for raw_line in text.lines() {
+        if extract_key_value_line(raw_line, "lane") is .Some(val) {
+            let clean_lane = val.replace("**", "").trim()
+            if !clean_lane.is_empty() {
+                lane = move clean_lane
+            }
+        } else if extract_key_value_line(raw_line, "paths") is .Some(rest) {
+            for part in rest.split(",") {
+                let norm = normalize_lane_path(part)
+                if !norm.is_empty() && !seen.contains(norm) {
+                    seen.insert(norm.clone())
+                    paths.push(move norm)
+                }
+            }
+        }
+    }
+
+    LaneMeta { lane, paths }
+}
+
+pub fn format_lane_metadata(lane: str, paths: [str]) -> str {
+    let clean_lane = lane.trim()
+    let norm_paths: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    for p in paths {
+        let np = normalize_lane_path(p)
+        if !np.is_empty() && !seen.contains(np) {
+            seen.insert(np.clone())
+            norm_paths.push(move np)
+        }
+    }
+    let lines: Vec<str> = []
+    if !clean_lane.is_empty() {
+        lines.push("Lane: $clean_lane")
+    }
+    if !norm_paths.is_empty() {
+        let joined = std.text.join(norm_paths, ", ")
+        lines.push("Paths: $joined")
+    }
+    std.text.join(lines, "\n")
+}
+
+pub fn analyze_lanes(ready_issues: [Issue]) -> LaneReport {
+    let scoped: Vec<LaneGroup> = []
+    let unscoped_ids: Vec<str> = []
+
+    for it in ready_issues {
+        if it.issue_type == "epic" {
+            continue
+        }
+        let meta = extract_lane_metadata(it.description)
+        if meta.paths.is_empty() {
+            unscoped_ids.push(it.id.clone())
+        } else {
+            scoped.push(LaneGroup {
+                id: it.id.clone(),
+                title: it.title.clone(),
+                lane: meta.lane,
+                paths: meta.paths,
+            })
+        }
+    }
+
+    let overlaps: Vec<LaneOverlap> = []
+    let overlapping_ids: Set<str> = Set.new()
+
+    let n = scoped.len()
+    let i: u64 = 0
+    while i < n {
+        let j = i + 1
+        while j < n {
+            let a = scoped[i]
+            let b = scoped[j]
+            for pa in a.paths {
+                for pb in b.paths {
+                    if paths_overlap(pa, pb) {
+                        overlapping_ids.insert(a.id.clone())
+                        overlapping_ids.insert(b.id.clone())
+                        overlaps.push(LaneOverlap {
+                            a_id: a.id.clone(),
+                            b_id: b.id.clone(),
+                            path_a: pa.clone(),
+                            path_b: pb.clone(),
+                        })
+                    }
+                }
+            }
+            j += 1
+        }
+        i += 1
+    }
+
+    let parallel_safe_groups: Vec<LaneGroup> = []
+    for g in scoped {
+        if !overlapping_ids.contains(g.id) {
+            parallel_safe_groups.push(g.clone())
+        }
+    }
+
+    let safe_count = parallel_safe_groups.len()
+    let can_parallel = safe_count >= 2 && overlaps.is_empty()
+    let mode = if can_parallel { "parallel_lanes" } else { "single_thread" }
+
+    let recommendation = if !overlaps.is_empty() {
+        "Path overlap detected — run overlapping tasks sequentially in 1 thread."
+    } else if can_parallel && !unscoped_ids.is_empty() {
+        "$safe_count disjoint scoped lanes can run in parallel; keep ${unscoped_ids.len()} unscoped task(s) single-threaded."
+    } else if can_parallel {
+        "$safe_count strictly disjoint lanes detected — safe to run in parallel."
+    } else if ready_issues.len() <= 1 {
+        "Single task ready — keep execution in 1 thread."
+    } else {
+        "Tasks lack disjoint path scopes — default to 1 thread unless split into non-overlapping lanes."
+    }
+
+    LaneReport {
+        mode,
+        parallel_safe_count: safe_count,
+        parallel_safe_groups,
+        overlaps,
+        unscoped_ids,
+        recommendation,
+    }
+}

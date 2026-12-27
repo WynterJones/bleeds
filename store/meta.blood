@@ -1,0 +1,561 @@
+namespace bleeds
+
+// Labels, comments, persistent memories, KV store, strict lossless JSONL import/export/backup, and doctor.
+
+pub fn store_label_add(db_path: str, ids: [str], label: str) -> u64 needs { std.sys.Fs, std.sys.Clock } fails { BeadsError } {
+    let clean = label.trim()
+    if clean.is_empty() || ids.is_empty() {
+        fail BeadsError.InvalidInput { message: "label add requires issue id(s) and a label" }
+    }
+    ensure_db_ready(db_path, false)?
+    let lock = lock_write(db_path)?
+    let out = try {
+        let db = open_existing_db(db_path)?
+        let res = try {
+            let _ = db.exec("BEGIN IMMEDIATE") catch { e => fail map_db_err(e) }
+            let inner = try {
+                let added: u64 = 0
+                for raw_id in ids {
+                    let id = resolve_issue_id_in_db(mut db, raw_id)?
+                    let p: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.text(id), bsqlite.OwnedVal.text(clean)]
+                    let n = db.exec_params("INSERT OR IGNORE INTO labels (issue_id, label) VALUES (?, ?)", p.view_of()) catch { e => fail map_db_err(e) }
+                    if n > 0 { added += n.to_u64() }
+                }
+                let _ = db.exec("COMMIT") catch { e => fail map_db_err(e) }
+                added
+            } catch {
+                e => {
+                    let _ = rollback_if_open(mut db)
+                    fail e
+                }
+            }
+            inner
+        } catch {
+            e => {
+                db.close()
+                fail e
+            }
+        }
+        db.close()
+        res
+    } catch {
+        e => {
+            lock.release()
+            fail e
+        }
+    }
+    lock.release()
+    out
+}
+
+pub fn store_label_rm(db_path: str, ids: [str], label: str) -> u64 needs { std.sys.Fs, std.sys.Clock } fails { BeadsError } {
+    let clean = label.trim()
+    if clean.is_empty() || ids.is_empty() {
+        fail BeadsError.InvalidInput { message: "label remove requires issue id(s) and a label" }
+    }
+    ensure_db_ready(db_path, false)?
+    let lock = lock_write(db_path)?
+    let out = try {
+        let db = open_existing_db(db_path)?
+        let res = try {
+            let _ = db.exec("BEGIN IMMEDIATE") catch { e => fail map_db_err(e) }
+            let inner = try {
+                let removed: u64 = 0
+                for raw_id in ids {
+                    let id = resolve_issue_id_in_db(mut db, raw_id)?
+                    let p: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.text(id), bsqlite.OwnedVal.text(clean)]
+                    let n = db.exec_params("DELETE FROM labels WHERE issue_id = ? AND label = ?", p.view_of()) catch { e => fail map_db_err(e) }
+                    if n > 0 { removed += n.to_u64() }
+                }
+                let _ = db.exec("COMMIT") catch { e => fail map_db_err(e) }
+                removed
+            } catch {
+                e => {
+                    let _ = rollback_if_open(mut db)
+                    fail e
+                }
+            }
+            inner
+        } catch {
+            e => {
+                db.close()
+                fail e
+            }
+        }
+        db.close()
+        res
+    } catch {
+        e => {
+            lock.release()
+            fail e
+        }
+    }
+    lock.release()
+    out
+}
+
+pub fn store_label_list(db_path: str, raw_id: str, readonly: bool) -> Vec<str> needs { std.sys.Fs, std.sys.Clock } fails { BeadsError } {
+    ensure_db_ready(db_path, readonly)?
+    let guard = lock_read_opt(db_path, readonly)?
+    let out = try {
+        let db = open_existing_ro(db_path)?
+        let res = try {
+            let id = resolve_issue_id_in_db(mut db, raw_id)?
+            load_labels_for_issue_in_db(mut db, id)?
+        } catch {
+            e => {
+                db.close()
+                fail e
+            }
+        }
+        db.close()
+        res
+    } catch {
+        e => {
+            guard.release()
+            fail e
+        }
+    }
+    guard.release()
+    out
+}
+
+pub fn store_label_list_all(db_path: str, readonly: bool) -> Vec<LabelCount> needs { std.sys.Fs, std.sys.Clock } fails { BeadsError } {
+    ensure_db_ready(db_path, readonly)?
+    let guard = lock_read_opt(db_path, readonly)?
+    let out = try {
+        let db = open_existing_ro(db_path)?
+        let res = try {
+            let rs = db.query("SELECT label FROM labels ORDER BY label ASC") catch { e => fail map_db_err(e) }
+            let counts: Map<str, u64> = Map.new()
+            let i: u64 = 0
+            while i < rs.len() {
+                let lbl = cell_str(rs, i, 0)
+                let cur = counts.lookup(lbl) ?? 0
+                counts.insert(move lbl, cur + 1)
+                i += 1
+            }
+            let list: Vec<LabelCount> = []
+            for k in counts.keys_view() {
+                let c = counts.lookup(k) ?? 0
+                list.push(LabelCount { label: k.clone(), count: c })
+            }
+            list
+        } catch {
+            e => {
+                db.close()
+                fail e
+            }
+        }
+        db.close()
+        res
+    } catch {
+        e => {
+            guard.release()
+            fail e
+        }
+    }
+    guard.release()
+    out
+}
+
+pub fn store_label_propagate(db_path: str, parent_id: str, label: str) -> u64 needs { std.sys.Fs, std.sys.Clock } fails { BeadsError } {
+    let kids = store_children(db_path, parent_id, false)?
+    let ids: Vec<str> = []
+    for k in kids {
+        ids.push(k.id.clone())
+    }
+    if ids.is_empty() {
+        return 0
+    }
+    store_label_add(db_path, ids.view_of(), label)?
+}
+
+pub struct CommentAddParams {
+    pub issue_id: str,
+    pub author: str,
+    pub body: str,
+}
+
+pub fn store_comment_add(db_path: str, params: CommentAddParams) -> Comment needs { std.sys.Fs, std.sys.Clock } fails { BeadsError } {
+    let clean_body = params.body.trim()
+    if clean_body.is_empty() {
+        fail BeadsError.InvalidInput { message: "comment body cannot be empty" }
+    }
+    ensure_db_ready(db_path, false)?
+    let now = now_rfc3339()
+    let lock = lock_write(db_path)?
+    let out = try {
+        let db = open_existing_db(db_path)?
+        let res = try {
+            let _ = db.exec("BEGIN IMMEDIATE") catch { e => fail map_db_err(e) }
+            let inner = try {
+                let id = resolve_issue_id_in_db(mut db, params.issue_id)?
+                let p: Vec<bsqlite.OwnedVal> = [
+                    bsqlite.OwnedVal.text(id),
+                    bsqlite.OwnedVal.text(params.author),
+                    bsqlite.OwnedVal.text(clean_body),
+                    bsqlite.OwnedVal.text(now),
+                ]
+                let _ = db.exec_params(
+                    "INSERT INTO comments (issue_id, author, body, created_at) VALUES (?, ?, ?, ?)",
+                    p.view_of(),
+                ) catch { e => fail map_db_err(e) }
+                let rowid = db.last_insert_rowid()
+                let _ = db.exec("COMMIT") catch { e => fail map_db_err(e) }
+                Comment {
+                    id: rowid,
+                    issue_id: move id,
+                    author: params.author.clone(),
+                    body: clean_body,
+                    created_at: now,
+                }
+            } catch {
+                e => {
+                    let _ = rollback_if_open(mut db)
+                    fail e
+                }
+            }
+            inner
+        } catch {
+            e => {
+                db.close()
+                fail e
+            }
+        }
+        db.close()
+        res
+    } catch {
+        e => {
+            lock.release()
+            fail e
+        }
+    }
+    lock.release()
+    out
+}
+
+pub fn store_comments_list(db_path: str, raw_id: str, readonly: bool) -> Vec<Comment> needs { std.sys.Fs, std.sys.Clock } fails { BeadsError } {
+    ensure_db_ready(db_path, readonly)?
+    let guard = lock_read_opt(db_path, readonly)?
+    let out = try {
+        let db = open_existing_ro(db_path)?
+        let res = try {
+            let id = resolve_issue_id_in_db(mut db, raw_id)?
+            load_comments_for_issue_in_db(mut db, id)?
+        } catch {
+            e => {
+                db.close()
+                fail e
+            }
+        }
+        db.close()
+        res
+    } catch {
+        e => {
+            guard.release()
+            fail e
+        }
+    }
+    guard.release()
+    out
+}
+
+priv fn make_memory_key(raw_key: str, text: str) -> str {
+    let k = raw_key.trim()
+    if !k.is_empty() {
+        return k
+    }
+    let words = text.trim().split(" ")
+    let parts: Vec<str> = []
+    for w in words {
+        let clean = ascii_lower_str(sanitize_prefix(w))
+        if !clean.is_empty() && clean != "bd" {
+            parts.push(move clean)
+            if parts.len() >= 4 { break }
+        }
+    }
+    if parts.is_empty() {
+        let h = std.hash.xxh64(std.bytes.of_str(text).view_of(), 99)
+        "mem-$h"
+    } else {
+        std.text.join(parts, "-")
+    }
+}
+
+pub fn store_remember(db_path: str, key_hint: str, text: str) -> Memory needs { std.sys.Fs, std.sys.Clock } fails { BeadsError } {
+    let clean_text = text.trim()
+    if clean_text.is_empty() {
+        fail BeadsError.InvalidInput { message: "memory text cannot be empty" }
+    }
+    let key = make_memory_key(key_hint, clean_text)
+    ensure_db_ready(db_path, false)?
+    let now = now_rfc3339()
+    let lock = lock_write(db_path)?
+    let out = try {
+        let db = open_existing_db(db_path)?
+        let res = try {
+            let p: Vec<bsqlite.OwnedVal> = [
+                bsqlite.OwnedVal.text(key),
+                bsqlite.OwnedVal.text(clean_text),
+                bsqlite.OwnedVal.text(now),
+                bsqlite.OwnedVal.text(now),
+            ]
+            let _ = db.exec_params(
+                "INSERT OR REPLACE INTO memories (key, value, created_at, updated_at) VALUES (?, ?, ?, ?)",
+                p.view_of(),
+            ) catch { e => fail map_db_err(e) }
+            Memory { key: move key, value: clean_text, created_at: now.clone(), updated_at: now }
+        } catch {
+            e => {
+                db.close()
+                fail e
+            }
+        }
+        db.close()
+        res
+    } catch {
+        e => {
+            lock.release()
+            fail e
+        }
+    }
+    lock.release()
+    out
+}
+
+pub fn store_recall(db_path: str, key: str, readonly: bool) -> Memory needs { std.sys.Fs, std.sys.Clock } fails { BeadsError } {
+    ensure_db_ready(db_path, readonly)?
+    let guard = lock_read_opt(db_path, readonly)?
+    let out = try {
+        let db = open_existing_ro(db_path)?
+        let res = try {
+            let p: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.text(key)]
+            let rs = db.query_params("SELECT key, value, created_at, updated_at FROM memories WHERE key = ?", p.view_of()) catch { e => fail map_db_err(e) }
+            if rs.is_empty() {
+                fail BeadsError.NotFound { id: key.clone() }
+            }
+            Memory {
+                key: cell_str(rs, 0, 0),
+                value: cell_str(rs, 0, 1),
+                created_at: cell_str(rs, 0, 2),
+                updated_at: cell_str(rs, 0, 3),
+            }
+        } catch {
+            e => {
+                db.close()
+                fail e
+            }
+        }
+        db.close()
+        res
+    } catch {
+        e => {
+            guard.release()
+            fail e
+        }
+    }
+    guard.release()
+    out
+}
+
+pub fn store_memories(db_path: str, query: str, readonly: bool) -> Vec<Memory> needs { std.sys.Fs, std.sys.Clock } fails { BeadsError } {
+    ensure_db_ready(db_path, readonly)?
+    let needle = ascii_lower_str(query.trim())
+    let guard = lock_read_opt(db_path, readonly)?
+    let out = try {
+        let db = open_existing_ro(db_path)?
+        let res = try {
+            let rs = db.query("SELECT key, value, created_at, updated_at FROM memories ORDER BY updated_at DESC, key ASC") catch { e => fail map_db_err(e) }
+            let list: Vec<Memory> = []
+            let i: u64 = 0
+            while i < rs.len() {
+                let k = cell_str(rs, i, 0)
+                let v = cell_str(rs, i, 1)
+                if needle.is_empty() || ascii_lower_str(k).contains(needle) || ascii_lower_str(v).contains(needle) {
+                    list.push(Memory {
+                        key: move k,
+                        value: move v,
+                        created_at: cell_str(rs, i, 2),
+                        updated_at: cell_str(rs, i, 3),
+                    })
+                }
+                i += 1
+            }
+            list
+        } catch {
+            e => {
+                db.close()
+                fail e
+            }
+        }
+        db.close()
+        res
+    } catch {
+        e => {
+            guard.release()
+            fail e
+        }
+    }
+    guard.release()
+    out
+}
+
+pub fn store_forget(db_path: str, key: str) -> u64 needs { std.sys.Fs, std.sys.Clock } fails { BeadsError } {
+    ensure_db_ready(db_path, false)?
+    let lock = lock_write(db_path)?
+    let out = try {
+        let db = open_existing_db(db_path)?
+        let res = try {
+            let p: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.text(key)]
+            let n = db.exec_params("DELETE FROM memories WHERE key = ?", p.view_of()) catch { e => fail map_db_err(e) }
+            if n > 0 { n.to_u64() } else { 0 }
+        } catch {
+            e => {
+                db.close()
+                fail e
+            }
+        }
+        db.close()
+        res
+    } catch {
+        e => {
+            lock.release()
+            fail e
+        }
+    }
+    lock.release()
+    out
+}
+
+pub fn store_kv_set(db_path: str, key: str, value: str) -> KvEntry needs { std.sys.Fs, std.sys.Clock } fails { BeadsError } {
+    if key.trim().is_empty() {
+        fail BeadsError.InvalidInput { message: "kv key cannot be empty" }
+    }
+    ensure_db_ready(db_path, false)?
+    let now = now_rfc3339()
+    let lock = lock_write(db_path)?
+    let out = try {
+        let db = open_existing_db(db_path)?
+        let res = try {
+            let p: Vec<bsqlite.OwnedVal> = [
+                bsqlite.OwnedVal.text(key),
+                bsqlite.OwnedVal.text(value),
+                bsqlite.OwnedVal.text(now),
+            ]
+            let _ = db.exec_params("INSERT OR REPLACE INTO kv (key, value, updated_at) VALUES (?, ?, ?)", p.view_of()) catch { e => fail map_db_err(e) }
+            KvEntry { key: key.clone(), value: value.clone(), updated_at: now }
+        } catch {
+            e => {
+                db.close()
+                fail e
+            }
+        }
+        db.close()
+        res
+    } catch {
+        e => {
+            lock.release()
+            fail e
+        }
+    }
+    lock.release()
+    out
+}
+
+pub fn store_kv_get(db_path: str, key: str, readonly: bool) -> KvEntry needs { std.sys.Fs, std.sys.Clock } fails { BeadsError } {
+    ensure_db_ready(db_path, readonly)?
+    let guard = lock_read_opt(db_path, readonly)?
+    let out = try {
+        let db = open_existing_ro(db_path)?
+        let res = try {
+            let p: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.text(key)]
+            let rs = db.query_params("SELECT key, value, updated_at FROM kv WHERE key = ?", p.view_of()) catch { e => fail map_db_err(e) }
+            if rs.is_empty() {
+                fail BeadsError.NotFound { id: key.clone() }
+            }
+            KvEntry {
+                key: cell_str(rs, 0, 0),
+                value: cell_str(rs, 0, 1),
+                updated_at: cell_str(rs, 0, 2),
+            }
+        } catch {
+            e => {
+                db.close()
+                fail e
+            }
+        }
+        db.close()
+        res
+    } catch {
+        e => {
+            guard.release()
+            fail e
+        }
+    }
+    guard.release()
+    out
+}
+
+pub fn store_kv_list(db_path: str, readonly: bool) -> Vec<KvEntry> needs { std.sys.Fs, std.sys.Clock } fails { BeadsError } {
+    ensure_db_ready(db_path, readonly)?
+    let guard = lock_read_opt(db_path, readonly)?
+    let out = try {
+        let db = open_existing_ro(db_path)?
+        let res = try {
+            let rs = db.query("SELECT key, value, updated_at FROM kv ORDER BY key ASC") catch { e => fail map_db_err(e) }
+            let list: Vec<KvEntry> = []
+            let i: u64 = 0
+            while i < rs.len() {
+                list.push(KvEntry {
+                    key: cell_str(rs, i, 0),
+                    value: cell_str(rs, i, 1),
+                    updated_at: cell_str(rs, i, 2),
+                })
+                i += 1
+            }
+            list
+        } catch {
+            e => {
+                db.close()
+                fail e
+            }
+        }
+        db.close()
+        res
+    } catch {
+        e => {
+            guard.release()
+            fail e
+        }
+    }
+    guard.release()
+    out
+}
+
+pub fn store_kv_delete(db_path: str, key: str) -> u64 needs { std.sys.Fs, std.sys.Clock } fails { BeadsError } {
+    ensure_db_ready(db_path, false)?
+    let lock = lock_write(db_path)?
+    let out = try {
+        let db = open_existing_db(db_path)?
+        let res = try {
+            let p: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.text(key)]
+            let n = db.exec_params("DELETE FROM kv WHERE key = ?", p.view_of()) catch { e => fail map_db_err(e) }
+            if n > 0 { n.to_u64() } else { 0 }
+        } catch {
+            e => {
+                db.close()
+                fail e
+            }
+        }
+        db.close()
+        res
+    } catch {
+        e => {
+            lock.release()
+            fail e
+        }
+    }
+    lock.release()
+    out
+}

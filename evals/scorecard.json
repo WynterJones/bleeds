@@ -1,0 +1,331 @@
+{
+  "captured_at": "2026-12-27T16:24:11Z",
+  "v1_binary": "bd-dolt",
+  "v2_binary": "bleeds",
+  "parity": {
+    "passed": 30,
+    "total": 30,
+    "all_passed": true,
+    "checks": [
+      {
+        "name": "claude_hook_prime_outside_repo",
+        "ok": true,
+        "detail": "rc=0 len=0"
+      },
+      {
+        "name": "farmwork_init_quiet",
+        "ok": true,
+        "detail": ""
+      },
+      {
+        "name": "farmwork_dolt_remote_list",
+        "ok": true,
+        "detail": ""
+      },
+      {
+        "name": "create_epic_eq_flags_and_P1",
+        "ok": true,
+        "detail": "ev-go2u"
+      },
+      {
+        "name": "create_child_hierarchical_id",
+        "ok": true,
+        "detail": "ev-go2u.1"
+      },
+      {
+        "name": "create_with_deps_spec",
+        "ok": true,
+        "detail": "ev-4mxf"
+      },
+      {
+        "name": "quick_capture_q",
+        "ok": true,
+        "detail": "ev-xra9"
+      },
+      {
+        "name": "subdir_auto_discovery_and_lanes",
+        "ok": true,
+        "detail": "parallel_lanes"
+      },
+      {
+        "name": "cycle_rejected",
+        "ok": true,
+        "detail": "bleeds: dependency cycle rejected: ev-go2u.1 -> ev-4mxf"
+      },
+      {
+        "name": "blocked_lists_dependent",
+        "ok": true,
+        "detail": ""
+      },
+      {
+        "name": "children_lists_epic_tasks",
+        "ok": true,
+        "detail": ""
+      },
+      {
+        "name": "show_json_array_with_labels_comments_deps",
+        "ok": true,
+        "detail": ""
+      },
+      {
+        "name": "update_claim_cas_enforced",
+        "ok": true,
+        "detail": ""
+      },
+      {
+        "name": "close_multiple_ids",
+        "ok": true,
+        "detail": ""
+      },
+      {
+        "name": "dream_engine_beads_report_flags",
+        "ok": true,
+        "detail": ""
+      },
+      {
+        "name": "list_default_excludes_closed",
+        "ok": true,
+        "detail": ""
+      },
+      {
+        "name": "build_daemon_export_allow_stale_readonly",
+        "ok": true,
+        "detail": ""
+      },
+      {
+        "name": "claude_hook_prime_injects_memories_and_status",
+        "ok": true,
+        "detail": ""
+      },
+      {
+        "name": "kv_store_roundtrip",
+        "ok": true,
+        "detail": ""
+      },
+      {
+        "name": "git_hooks_backup_isolation_and_safety",
+        "ok": true,
+        "detail": ""
+      },
+      {
+        "name": "flag_values_not_stolen_by_globals",
+        "ok": true,
+        "detail": ""
+      },
+      {
+        "name": "json_label_escaping",
+        "ok": true,
+        "detail": ""
+      },
+      {
+        "name": "readonly_blocks_writes",
+        "ok": true,
+        "detail": ""
+      },
+      {
+        "name": "delete_safety_preview_dependents_and_empty_id",
+        "ok": true,
+        "detail": ""
+      },
+      {
+        "name": "search_count_doctor",
+        "ok": true,
+        "detail": ""
+      },
+      {
+        "name": "attached_short_flags_bodyfile_stdin_types_stale_graph",
+        "ok": true,
+        "detail": ""
+      },
+      {
+        "name": "dual_audit_hardening_regressions",
+        "ok": true,
+        "detail": "f=True hk=1 bf=True sd=1 pr=True qb=True ro=True gi=True"
+      },
+      {
+        "name": "final_go_audit_regressions",
+        "ok": true,
+        "detail": "cf=open lbl=True/True af=True wij=True dl=True pin=True dep=True par=True def=True bd=True rec=2"
+      },
+      {
+        "name": "git_worktree_shares_main_db",
+        "ok": true,
+        "detail": "total=1"
+      },
+      {
+        "name": "concurrent_12proc_atomic_bootstrap_and_readonly_guard",
+        "ok": true,
+        "detail": "ro_guard=True res=[(0, 80), (0, 80), (0, 80)]"
+      }
+    ]
+  },
+  "latency": {
+    "fixture": "deterministic_80_issue_fixture",
+    "auto_bootstrap_80_issues_ms": 291.9,
+    "db_size_kb": 100.0,
+    "benchmarks": [
+      {
+        "op": "--version",
+        "v1_bd": {
+          "ok": false,
+          "skipped": true,
+          "median_ms": null,
+          "error": "skipped (no --bench-repo + v1 bd-dolt)"
+        },
+        "v2_bleeds": {
+          "ok": true,
+          "rc": 0,
+          "median_ms": 4.63,
+          "min_ms": 4.46,
+          "max_ms": 7.13,
+          "error": ""
+        },
+        "speedup_x": null
+      },
+      {
+        "op": "prime",
+        "v1_bd": {
+          "ok": false,
+          "skipped": true,
+          "median_ms": null,
+          "error": "skipped (no --bench-repo + v1 bd-dolt)"
+        },
+        "v2_bleeds": {
+          "ok": true,
+          "rc": 0,
+          "median_ms": 7.4,
+          "min_ms": 6.92,
+          "max_ms": 8.82,
+          "error": ""
+        },
+        "speedup_x": null
+      },
+      {
+        "op": "status --json",
+        "v1_bd": {
+          "ok": false,
+          "skipped": true,
+          "median_ms": null,
+          "error": "skipped (no --bench-repo + v1 bd-dolt)"
+        },
+        "v2_bleeds": {
+          "ok": true,
+          "rc": 0,
+          "median_ms": 6.26,
+          "min_ms": 5.55,
+          "max_ms": 6.73,
+          "error": ""
+        },
+        "speedup_x": null
+      },
+      {
+        "op": "ready --limit 25 --json",
+        "v1_bd": {
+          "ok": false,
+          "skipped": true,
+          "median_ms": null,
+          "error": "skipped (no --bench-repo + v1 bd-dolt)"
+        },
+        "v2_bleeds": {
+          "ok": true,
+          "rc": 0,
+          "median_ms": 6.61,
+          "min_ms": 5.98,
+          "max_ms": 7.99,
+          "error": ""
+        },
+        "speedup_x": null
+      },
+      {
+        "op": "list --all --flat -n 0 --readonly -q --json",
+        "v1_bd": {
+          "ok": false,
+          "skipped": true,
+          "median_ms": null,
+          "error": "skipped (no --bench-repo + v1 bd-dolt)"
+        },
+        "v2_bleeds": {
+          "ok": true,
+          "rc": 0,
+          "median_ms": 5.7,
+          "min_ms": 5.28,
+          "max_ms": 6.25,
+          "error": ""
+        },
+        "speedup_x": null
+      },
+      {
+        "op": "export (stdout NDJSON)",
+        "v1_bd": {
+          "ok": false,
+          "skipped": true,
+          "median_ms": null,
+          "error": "skipped (no --bench-repo + v1 bd-dolt)"
+        },
+        "v2_bleeds": {
+          "ok": true,
+          "rc": 0,
+          "median_ms": 9.16,
+          "min_ms": 8.6,
+          "max_ms": 9.69,
+          "error": ""
+        },
+        "speedup_x": null
+      },
+      {
+        "op": "export --allow-stale --readonly (Build)",
+        "v1_bd": {
+          "ok": false,
+          "skipped": true,
+          "median_ms": null,
+          "error": "skipped (no --bench-repo + v1 bd-dolt)"
+        },
+        "v2_bleeds": {
+          "ok": true,
+          "rc": 0,
+          "median_ms": 9.17,
+          "min_ms": 8.86,
+          "max_ms": 10.13,
+          "error": ""
+        },
+        "speedup_x": null
+      },
+      {
+        "op": "farmwork ready + lanes (3x bd vs 1x bleeds)",
+        "v1_bd": {
+          "ok": false,
+          "skipped": true,
+          "median_ms": null,
+          "error": "skipped"
+        },
+        "v2_bleeds": {
+          "ok": true,
+          "rc": 0,
+          "median_ms": 6.1,
+          "min_ms": 5.44,
+          "max_ms": 6.6,
+          "error": ""
+        },
+        "speedup_x": null
+      }
+    ]
+  },
+  "concurrency": {
+    "ok": true,
+    "claim_winners": 1,
+    "claim_clean_rejects": 15,
+    "claim_unexpected_errors": 0,
+    "concurrent_creates_ok": 16,
+    "concurrent_creates_total": 16,
+    "sqlite3_integrity": "ok",
+    "final_issue_count": 17,
+    "doctor_ok": true
+  },
+  "footprint": {
+    "v1_disk_mb": 144.2,
+    "v2_disk_mb": 5.6,
+    "disk_reduction_x": 25.8,
+    "v1_daemon_rss_mb": 1.6,
+    "v2_daemon_rss_mb": 0.0
+  }
+}

@@ -1,0 +1,418 @@
+namespace bleeds
+
+// Pure DAG, ready-set, blocked-set, status, and deterministic Work Lanes engine.
+// Zero `needs { ... }` effects: compile-time enforced purity.
+
+pub fn would_create_cycle(deps: [Dep], issue_id: str, blocker_id: str) -> bool {
+    if issue_id == blocker_id {
+        return true
+    }
+
+    let adj: Map<str, Vec<str>> = Map.new()
+    for d in deps {
+        if d.dep_type == "blocks" {
+            let next_list = adj.lookup(d.issue_id) ?? []
+            next_list.push(d.depends_on_id.clone())
+            adj.insert(d.issue_id.clone(), move next_list)
+        }
+    }
+
+    let visited: Set<str> = Set.new()
+    let stack: Vec<str> = []
+    stack.push(blocker_id.clone())
+    visited.insert(blocker_id.clone())
+
+    while !stack.is_empty() {
+        let cur = stack.pop() catch { std.NotFound { .. } => break }
+        if cur == issue_id {
+            return true
+        }
+        if adj.get_view(cur) is .Some(neighbors) {
+            let k: u64 = 0
+            while k < neighbors.len() {
+                let nb = neighbors[k]
+                if !visited.contains(nb) {
+                    visited.insert(nb.clone())
+                    stack.push(nb.clone())
+                }
+                k += 1
+            }
+        }
+    }
+    false
+}
+
+pub fn has_cycle(deps: [Dep]) -> bool {
+    let adj: Map<str, Vec<str>> = Map.new()
+    let nodes: Set<str> = Set.new()
+    for d in deps {
+        if d.dep_type == "blocks" {
+            if d.issue_id == d.depends_on_id {
+                return true
+            }
+            nodes.insert(d.issue_id.clone())
+            nodes.insert(d.depends_on_id.clone())
+            let next_list = adj.lookup(d.issue_id) ?? []
+            next_list.push(d.depends_on_id.clone())
+            adj.insert(d.issue_id.clone(), move next_list)
+        }
+    }
+
+    let color: Map<str, u8> = Map.new()
+    for start in nodes.items_view() {
+        let state = color.lookup(start) ?? 0
+        if state != 0 {
+            continue
+        }
+        let stack_node: Vec<str> = []
+        let stack_idx: Vec<u64> = []
+        stack_node.push(start.clone())
+        stack_idx.push(0)
+        color.insert(start.clone(), 1)
+
+        while !stack_node.is_empty() {
+            let top = stack_node.len() - 1
+            let u = stack_node[top].clone()
+            let idx = stack_idx[top]
+            let nb_opt: Option<str> = match adj.get_view(u) {
+                .Some(nbs) => {
+                    if idx < nbs.len() {
+                        .Some(nbs[idx].clone())
+                    } else {
+                        .None
+                    }
+                }
+                .None => .None
+            }
+            match nb_opt {
+                .Some(v) => {
+                    stack_idx[top] = idx + 1
+                    let v_color = color.lookup(v) ?? 0
+                    if v_color == 1 {
+                        return true
+                    }
+                    if v_color == 0 {
+                        color.insert(v.clone(), 1)
+                        stack_node.push(move v)
+                        stack_idx.push(0)
+                    }
+                }
+                .None => {
+                    color.insert(move u, 2)
+                    let _ = stack_node.pop() catch { std.NotFound { .. } => break }
+                    let _ = stack_idx.pop() catch { std.NotFound { .. } => break }
+                }
+            }
+        }
+    }
+    false
+}
+
+pub fn is_issue_blocked_by_deps(issue_id: str, status_by_id: Map<str, str>, deps: [Dep]) -> bool {
+    for d in deps {
+        if d.dep_type == "blocks" && d.issue_id == issue_id {
+            if status_by_id.get_view(d.depends_on_id) is .Some(st) {
+                if !is_closed_status(st) && st != "pinned" {
+                    return true
+                }
+            }
+        }
+    }
+    false
+}
+
+pub fn is_defer_active(defer_until: str, now_iso: str) -> bool {
+    if defer_until.is_empty() {
+        return false
+    }
+    if now_iso.is_empty() {
+        return true
+    }
+    match (try std.time.parse_rfc3339(defer_until), try std.time.parse_rfc3339(now_iso)) {
+        (.Ok(du), .Ok(nt)) => du > nt,
+        _ => defer_until > now_iso,
+    }
+}
+
+pub fn is_issue_deferred_at(it: Issue, now_iso: str) -> bool {
+    if it.status == "deferred" {
+        return it.defer_until.is_empty() || is_defer_active(it.defer_until, now_iso)
+    }
+    it.status == "open" && is_defer_active(it.defer_until, now_iso)
+}
+
+pub fn compute_status_map(issues: [Issue]) -> Map<str, str> {
+    let m: Map<str, str> = Map.new()
+    for it in issues {
+        m.insert(it.id.clone(), it.status.clone())
+    }
+    m
+}
+
+pub fn collect_descendants(root_id: str, issues: [Issue], deps: [Dep]) -> Set<str> {
+    let out: Set<str> = Set.new()
+    let queue: Vec<str> = [root_id.clone()]
+    let visited: Set<str> = Set.new()
+    visited.insert(root_id.clone())
+    let qi: u64 = 0
+    while qi < queue.len() {
+        let cur = queue[qi].clone()
+        for it in issues {
+            if it.parent_id == cur && !visited.contains(it.id) {
+                visited.insert(it.id.clone())
+                out.insert(it.id.clone())
+                queue.push(it.id.clone())
+            }
+        }
+        for d in deps {
+            if d.dep_type == "parent-child" && d.depends_on_id == cur && !visited.contains(d.issue_id) {
+                visited.insert(d.issue_id.clone())
+                out.insert(d.issue_id.clone())
+                queue.push(d.issue_id.clone())
+            }
+        }
+        qi += 1
+    }
+    out
+}
+
+priv fn collect_ancestors(issue_id: str, parent_by_id: Map<str, str>, deps: [Dep]) -> Vec<str> {
+    let out: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    seen.insert(issue_id.clone())
+    let queue: Vec<str> = [issue_id.clone()]
+    let qi: u64 = 0
+    while qi < queue.len() {
+        let cur = queue[qi].clone()
+        if parent_by_id.lookup(cur) is .Some(pid) {
+            if !pid.is_empty() && !seen.contains(pid) {
+                seen.insert(pid.clone())
+                out.push(pid.clone())
+                queue.push(move pid)
+            }
+        }
+        for d in deps {
+            if d.dep_type == "parent-child" && d.issue_id == cur && !seen.contains(d.depends_on_id) {
+                seen.insert(d.depends_on_id.clone())
+                out.push(d.depends_on_id.clone())
+                queue.push(d.depends_on_id.clone())
+            }
+        }
+        qi += 1
+    }
+    out
+}
+
+priv fn build_parent_and_defer_maps(issues: [Issue]) -> (Map<str, str>, Map<str, str>) {
+    let pm: Map<str, str> = Map.new()
+    let dm: Map<str, str> = Map.new()
+    for it in issues {
+        if !it.parent_id.is_empty() {
+            pm.insert(it.id.clone(), it.parent_id.clone())
+        }
+        if !it.defer_until.is_empty() {
+            dm.insert(it.id.clone(), it.defer_until.clone())
+        }
+    }
+    (pm, dm)
+}
+
+pub fn is_issue_effectively_blocked(issue_id: str, status_by_id: Map<str, str>, parent_by_id: Map<str, str>, deps: [Dep]) -> bool {
+    if is_issue_blocked_by_deps(issue_id, status_by_id, deps) {
+        return true
+    }
+    let ancs = collect_ancestors(issue_id, parent_by_id, deps)
+    for anc in ancs {
+        if status_by_id.get_view(anc) is .Some(st) {
+            if st == "blocked" {
+                return true
+            }
+        }
+        // Ancestor blocked by an external issue blocks its children, but an epic blocked by ANY of its own descendants does not deadlock its children/grandchildren.
+        for d in deps {
+            if d.dep_type == "blocks" && d.issue_id == anc {
+                let blocker_ancs = collect_ancestors(d.depends_on_id, parent_by_id, deps)
+                let blocker_is_desc = for ba in blocker_ancs {
+                    if ba == anc { break true }
+                } else {
+                    false
+                }
+                if !blocker_is_desc {
+                    if status_by_id.get_view(d.depends_on_id) is .Some(st) {
+                        if !is_closed_status(st) && st != "pinned" {
+                            return true
+                        }
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+pub fn has_deferred_ancestor(issue_id: str, status_by_id: Map<str, str>, parent_by_id: Map<str, str>, defer_by_id: Map<str, str>, deps: [Dep], now_iso: str) -> bool {
+    let ancs = collect_ancestors(issue_id, parent_by_id, deps)
+    for anc in ancs {
+        let st = status_by_id.lookup(anc) ?? ""
+        let du = defer_by_id.lookup(anc) ?? ""
+        if st == "deferred" && (du.is_empty() || is_defer_active(du, now_iso)) {
+            return true
+        }
+        if st == "open" && is_defer_active(du, now_iso) {
+            return true
+        }
+    }
+    false
+}
+
+pub fn compare_issues(a: Issue, b: Issue) -> Ordering {
+    if a.priority < b.priority {
+        return .Less
+    }
+    if a.priority > b.priority {
+        return .Greater
+    }
+    if a.created_at < b.created_at {
+        return .Less
+    }
+    if a.created_at > b.created_at {
+        return .Greater
+    }
+    if a.id < b.id {
+        return .Less
+    }
+    if a.id > b.id {
+        return .Greater
+    }
+    .Equal
+}
+
+pub fn sort_issues_priority(mut items: Vec<Issue>) {
+    items.sort_by { a, b => compare_issues(a, b) }
+}
+
+pub fn is_issue_ready_candidate(it: Issue, now_iso: str) -> bool {
+    if it.status == "open" {
+        return !is_defer_active(it.defer_until, now_iso)
+    }
+    if it.status == "deferred" {
+        return !it.defer_until.is_empty() && !is_defer_active(it.defer_until, now_iso)
+    }
+    false
+}
+
+pub fn compute_ready_issues_at(issues: [Issue], deps: [Dep], now_iso: str) -> Vec<Issue> {
+    let status_by_id = compute_status_map(issues)
+    let (parent_by_id, defer_by_id) = build_parent_and_defer_maps(issues)
+    let out: Vec<Issue> = []
+    for it in issues {
+        if is_issue_ready_candidate(it, now_iso)
+            && !is_issue_effectively_blocked(it.id, status_by_id, parent_by_id, deps)
+            && !has_deferred_ancestor(it.id, status_by_id, parent_by_id, defer_by_id, deps, now_iso)
+        {
+            out.push(it.clone())
+        }
+    }
+    sort_issues_priority(mut out)
+    out
+}
+
+pub fn compute_blocked_issues(issues: [Issue], deps: [Dep]) -> Vec<Issue> {
+    let status_by_id = compute_status_map(issues)
+    let (parent_by_id, _) = build_parent_and_defer_maps(issues)
+    let out: Vec<Issue> = []
+    for it in issues {
+        if is_closed_status(it.status) {
+            continue
+        }
+        if it.status == "blocked" || is_issue_effectively_blocked(it.id, status_by_id, parent_by_id, deps) {
+            out.push(it.clone())
+        }
+    }
+    sort_issues_priority(mut out)
+    out
+}
+
+pub fn compute_summary_at(issues: [Issue], deps: [Dep], now_iso: str) -> StatusSummary {
+    let status_by_id = compute_status_map(issues)
+    let (parent_by_id, defer_by_id) = build_parent_and_defer_maps(issues)
+    let total: u64 = issues.len()
+    let open: u64 = 0
+    let in_progress: u64 = 0
+    let closed: u64 = 0
+    let blocked: u64 = 0
+    let deferred: u64 = 0
+    let pinned: u64 = 0
+    let ready: u64 = 0
+
+    let child_total: Map<str, u64> = Map.new()
+    let child_open: Map<str, u64> = Map.new()
+    for d in deps {
+        if d.dep_type == "parent-child" {
+            let tot = child_total.lookup(d.depends_on_id) ?? 0
+            child_total.insert(d.depends_on_id.clone(), tot + 1)
+            let is_done = match status_by_id.get_view(d.issue_id) {
+                .Some(st) => is_closed_status(st),
+                .None => true,
+            }
+            if !is_done {
+                let oc = child_open.lookup(d.depends_on_id) ?? 0
+                child_open.insert(d.depends_on_id.clone(), oc + 1)
+            }
+        }
+    }
+
+    let epics_eligible: u64 = 0
+    for it in issues {
+        if is_closed_status(it.status) {
+            closed += 1
+        } else if it.status == "in_progress" {
+            in_progress += 1
+        } else if it.status == "blocked" {
+            blocked += 1
+        } else if it.status == "deferred" {
+            if is_issue_ready_candidate(it, now_iso) && !has_deferred_ancestor(it.id, status_by_id, parent_by_id, defer_by_id, deps, now_iso) {
+                if is_issue_effectively_blocked(it.id, status_by_id, parent_by_id, deps) {
+                    blocked += 1
+                } else {
+                    ready += 1
+                }
+            } else {
+                deferred += 1
+            }
+        } else if it.status == "pinned" {
+            pinned += 1
+        } else if it.status == "hooked" {
+            // Hooked issues are not open/ready; counted in total only
+        } else {
+            open += 1
+            if is_issue_deferred_at(it, now_iso) || has_deferred_ancestor(it.id, status_by_id, parent_by_id, defer_by_id, deps, now_iso) {
+                deferred += 1
+            } else if is_issue_effectively_blocked(it.id, status_by_id, parent_by_id, deps) {
+                blocked += 1
+            } else {
+                ready += 1
+            }
+        }
+        if it.issue_type == "epic" && !is_closed_status(it.status) {
+            let ct = child_total.lookup(it.id) ?? 0
+            let co = child_open.lookup(it.id) ?? 0
+            if ct > 0 && co == 0 {
+                epics_eligible += 1
+            }
+        }
+    }
+
+    StatusSummary {
+        total_issues: total,
+        open_issues: open,
+        in_progress_issues: in_progress,
+        closed_issues: closed,
+        blocked_issues: blocked,
+        deferred_issues: deferred,
+        ready_issues: ready,
+        pinned_issues: pinned,
+        epics_eligible_for_closure: epics_eligible,
+        average_lead_time_hours: 0,
+    }
+}

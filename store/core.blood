@@ -1,0 +1,514 @@
+namespace bleeds
+
+priv fn base36_4(h_in: u64) -> str {
+    let alphabet = "0123456789abcdefghijklmnopqrstuvwxyz"
+    let out = std.bytes.Bytes.with_capacity(4)
+    let h = h_in
+    let i: u64 = 0
+    while i < 4 {
+        let idx = h % 36
+        out.push_byte(alphabet.byte(idx))
+        h = h / 36
+        i += 1
+    }
+    out.to_str() ?? "0000"
+}
+
+pub fn get_meta_in_db(mut db: bsqlite.Database, key: str, fallback: str) -> str needs { std.sys.Fs } fails { BeadsError } {
+    let params: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.text(key)]
+    let rs = db.query_params("SELECT value FROM meta WHERE key = ?", params.view_of()) catch { e => fail map_db_err(e) }
+    if rs.is_empty() {
+        return fallback.clone()
+    }
+    let v = cell_str(rs, 0, 0)
+    if v.is_empty() { fallback.clone() } else { v }
+}
+
+pub fn issue_exists_in_db(mut db: bsqlite.Database, id: str) -> bool needs { std.sys.Fs } fails { BeadsError } {
+    let params: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.text(id)]
+    let rs = db.query_params("SELECT id FROM issues WHERE id = ?", params.view_of()) catch { e => fail map_db_err(e) }
+    !rs.is_empty()
+}
+
+pub fn resolve_issue_id_in_db(mut db: bsqlite.Database, raw_id: str) -> str needs { std.sys.Fs } fails { BeadsError } {
+    let clean = raw_id.trim()
+    if clean.is_empty() {
+        fail BeadsError.InvalidInput { message: "issue id cannot be empty" }
+    }
+    if issue_exists_in_db(mut db, clean)? {
+        return clean
+    }
+    // Unique prefix OR suffix (`-nyu` / `nyu`) match just like `bd show`
+    let rs = db.query("SELECT id FROM issues ORDER BY id ASC") catch { e => fail map_db_err(e) }
+    let matched = ""
+    let count: u64 = 0
+    let suffix_needle = "-$clean"
+    let i: u64 = 0
+    while i < rs.len() {
+        let cid = cell_str(rs, i, 0)
+        if cid.starts_with(clean) || cid.ends_with(suffix_needle) {
+            matched = move cid
+            count += 1
+        }
+        i += 1
+    }
+    if count == 1 {
+        return matched
+    }
+    if count > 1 {
+        fail BeadsError.InvalidInput { message: "ambiguous issue id '$clean' matched $count issues" }
+    }
+    fail BeadsError.NotFound { id: clean }
+}
+
+priv fn generate_unique_id(mut db: bsqlite.Database, prefix: str, parent_id: str, title: str, now_ns: u64) -> str needs { std.sys.Fs } fails { BeadsError } {
+    if !parent_id.is_empty() {
+        let seq: u64 = 1
+        while seq < 512 {
+            let cand = "$parent_id.$seq"
+            if !issue_exists_in_db(mut db, cand)? {
+                return cand
+            }
+            seq += 1
+        }
+    }
+    let attempt: u64 = 0
+    while attempt < 64 {
+        let seed_str = "$prefix:$title:$now_ns:$attempt"
+        let bytes = std.bytes.of_str(seed_str)
+        let h = std.hash.xxh64(bytes.view_of(), attempt + 17)
+        let suffix = base36_4(h)
+        let candidate = "$prefix-$suffix"
+        if !issue_exists_in_db(mut db, candidate)? {
+            return candidate
+        }
+        attempt += 1
+    }
+    "$prefix-$now_ns"
+}
+
+pub fn load_all_deps_in_db(mut db: bsqlite.Database) -> Vec<Dep> needs { std.sys.Fs } fails { BeadsError } {
+    let rs = db.query("SELECT issue_id, depends_on_id, dep_type, created_at FROM deps ORDER BY issue_id, depends_on_id, dep_type") catch { e => fail map_db_err(e) }
+    let out: Vec<Dep> = Vec.with_capacity(rs.len())
+    let i: u64 = 0
+    while i < rs.len() {
+        out.push(Dep {
+            issue_id: cell_str(rs, i, 0),
+            depends_on_id: cell_str(rs, i, 1),
+            dep_type: cell_str(rs, i, 2),
+            created_at: cell_str(rs, i, 3),
+        })
+        i += 1
+    }
+    out
+}
+
+pub fn load_comment_counts_in_db(mut db: bsqlite.Database) -> Map<str, u64> needs { std.sys.Fs } fails { BeadsError } {
+    let counts: Map<str, u64> = Map.new()
+    let rs = db.query("SELECT issue_id FROM comments") catch { e => fail map_db_err(e) }
+    let i: u64 = 0
+    while i < rs.len() {
+        let iid = cell_str(rs, i, 0)
+        let cur = counts.lookup(iid) ?? 0
+        counts.insert(move iid, cur + 1)
+        i += 1
+    }
+    counts
+}
+
+priv fn row_to_issue(rs: bsqlite.RowSet, row: u64, dc: u64, rc: u64, cc: u64) -> Issue {
+    let pid = cell_str(rs, row, 17)
+    Issue {
+        id: cell_str(rs, row, 0),
+        title: cell_str(rs, row, 1),
+        description: cell_str(rs, row, 2),
+        notes: cell_str(rs, row, 3),
+        design: cell_str(rs, row, 4),
+        acceptance_criteria: cell_str(rs, row, 5),
+        status: cell_str(rs, row, 6),
+        priority: cell_i64(rs, row, 7),
+        issue_type: cell_str(rs, row, 8),
+        assignee: cell_str(rs, row, 9),
+        owner: cell_str(rs, row, 10),
+        created_by: cell_str(rs, row, 11),
+        defer_until: cell_str(rs, row, 12),
+        created_at: cell_str(rs, row, 13),
+        updated_at: cell_str(rs, row, 14),
+        closed_at: cell_str(rs, row, 15),
+        close_reason: cell_str(rs, row, 16),
+        parent: pid.clone(),
+        parent_id: move pid,
+        dependency_count: dc,
+        dependent_count: rc,
+        comment_count: cc,
+    }
+}
+
+priv const ISSUE_SELECT_COLS: str = "id, title, description, notes, design, acceptance_criteria, status, priority, issue_type, assignee, owner, created_by, defer_until, created_at, updated_at, closed_at, close_reason, parent_id"
+
+pub fn load_all_issues_in_db(mut db: bsqlite.Database, deps: [Dep]) -> Vec<Issue> needs { std.sys.Fs } fails { BeadsError } {
+    let dep_counts: Map<str, u64> = Map.new()
+    let rev_counts: Map<str, u64> = Map.new()
+    for d in deps {
+        let c1 = dep_counts.lookup(d.issue_id) ?? 0
+        dep_counts.insert(d.issue_id.clone(), c1 + 1)
+        let c2 = rev_counts.lookup(d.depends_on_id) ?? 0
+        rev_counts.insert(d.depends_on_id.clone(), c2 + 1)
+    }
+    let cmt_counts = load_comment_counts_in_db(mut db)?
+
+    let rs = db.query("SELECT $ISSUE_SELECT_COLS FROM issues ORDER BY priority ASC, created_at ASC, id ASC") catch { e => fail map_db_err(e) }
+    let out: Vec<Issue> = Vec.with_capacity(rs.len())
+    let i: u64 = 0
+    while i < rs.len() {
+        let id = cell_str(rs, i, 0)
+        let dc = dep_counts.lookup(id) ?? 0
+        let rc = rev_counts.lookup(id) ?? 0
+        let cc = cmt_counts.lookup(id) ?? 0
+        out.push(row_to_issue(rs, i, dc, rc, cc))
+        i += 1
+    }
+    out
+}
+
+pub fn load_issue_by_id_in_db(mut db: bsqlite.Database, id: str) -> Issue needs { std.sys.Fs } fails { BeadsError } {
+    let params: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.text(id)]
+    let rs = db.query_params("SELECT $ISSUE_SELECT_COLS FROM issues WHERE id = ?", params.view_of()) catch { e => fail map_db_err(e) }
+    if rs.is_empty() {
+        fail BeadsError.NotFound { id: id.clone() }
+    }
+    let deps = load_all_deps_in_db(mut db)?
+    let dc: u64 = 0
+    let rc: u64 = 0
+    for d in deps {
+        if d.issue_id == id { dc += 1 }
+        if d.depends_on_id == id { rc += 1 }
+    }
+    let crs = db.query_params("SELECT id FROM comments WHERE issue_id = ?", params.view_of()) catch { e => fail map_db_err(e) }
+    row_to_issue(rs, 0, dc, rc, crs.len())
+}
+
+pub fn load_labels_for_issue_in_db(mut db: bsqlite.Database, id: str) -> Vec<str> needs { std.sys.Fs } fails { BeadsError } {
+    let params: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.text(id)]
+    let rs = db.query_params("SELECT label FROM labels WHERE issue_id = ? ORDER BY label ASC", params.view_of()) catch { e => fail map_db_err(e) }
+    let out: Vec<str> = Vec.with_capacity(rs.len())
+    let i: u64 = 0
+    while i < rs.len() {
+        out.push(cell_str(rs, i, 0))
+        i += 1
+    }
+    out
+}
+
+pub fn load_comments_for_issue_in_db(mut db: bsqlite.Database, id: str) -> Vec<Comment> needs { std.sys.Fs } fails { BeadsError } {
+    let params: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.text(id)]
+    let rs = db.query_params("SELECT id, issue_id, author, body, created_at FROM comments WHERE issue_id = ? ORDER BY id ASC", params.view_of()) catch { e => fail map_db_err(e) }
+    let out: Vec<Comment> = Vec.with_capacity(rs.len())
+    let i: u64 = 0
+    while i < rs.len() {
+        out.push(Comment {
+            id: cell_i64(rs, i, 0),
+            issue_id: cell_str(rs, i, 1),
+            author: cell_str(rs, i, 2),
+            body: cell_str(rs, i, 3),
+            created_at: cell_str(rs, i, 4),
+        })
+        i += 1
+    }
+    out
+}
+
+pub fn store_init(db_path: str, prefix_raw: str) -> InitReport needs { std.sys.Fs, std.sys.Clock } fails { BeadsError } {
+    let beads_dir = std.path.parent(db_path) catch { std.NotFound { .. } => "." }
+    if beads_dir != "." {
+        std.sys.Fs.make_dir_all(beads_dir) catch { e => fail map_io_err(e) }
+    }
+    let existed_before = std.sys.Fs.exists(db_path) catch { e => fail map_io_err(e) }
+    if !existed_before {
+        let src_opt = find_bootstrap_source(beads_dir)?
+        if src_opt.is_some() {
+            ensure_db_ready(db_path, false)?
+        }
+    }
+    let lock = lock_write(db_path)?
+    let out = try {
+        let existed = std.sys.Fs.exists(db_path) catch { e => fail map_io_err(e) }
+        let clean_prefix = sanitize_prefix(prefix_raw)
+        let db = bsqlite.Database.open_rw(db_path) catch { e => fail map_db_err(e) }
+        db.set_busy_timeout(std.time.millis(5000))
+        let res = try {
+            init_schema(mut db)?
+            if !existed {
+                let p1: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.text("prefix"), bsqlite.OwnedVal.text(clean_prefix)]
+                let _ = db.exec_params("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", p1.view_of()) catch { e => fail map_db_err(e) }
+                let now = now_rfc3339()
+                let p2: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.text("created_at"), bsqlite.OwnedVal.text(now)]
+                let _ = db.exec_params("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", p2.view_of()) catch { e => fail map_db_err(e) }
+                let p3: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.text("schema_version"), bsqlite.OwnedVal.text("2")]
+                let _ = db.exec_params("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", p3.view_of()) catch { e => fail map_db_err(e) }
+            }
+            let actual_prefix = get_meta_in_db(mut db, "prefix", clean_prefix)?
+            ensure_beads_gitignore(beads_dir)?
+            InitReport {
+                initialized: true,
+                created: !existed_before,
+                beads_dir: beads_dir.clone(),
+                db_path: db_path.clone(),
+                prefix: actual_prefix,
+            }
+        } catch {
+            e => {
+                db.close()
+                fail e
+            }
+        }
+        db.close()
+        res
+    } catch {
+        e => {
+            lock.release()
+            fail e
+        }
+    }
+    lock.release()
+    out
+}
+
+pub fn store_where(db_path: str, readonly: bool) -> WhereReport needs { std.sys.Fs, std.sys.Clock } fails { BeadsError } {
+    ensure_db_ready(db_path, readonly)?
+    let guard = lock_read_opt(db_path, readonly)?
+    let out = try {
+        let db = open_existing_ro(db_path)?
+        let res = try {
+            let prefix = get_meta_in_db(mut db, "prefix", "bd")?
+            let resolved_db = std.path.resolve(db_path) catch { std.sys.IoError { .. } => db_path.clone() }
+            let beads_dir = std.path.parent(resolved_db) catch { std.NotFound { .. } => "." }
+            WhereReport {
+                path: beads_dir,
+                prefix,
+                database_path: resolved_db,
+            }
+        } catch {
+            e => {
+                db.close()
+                fail e
+            }
+        }
+        db.close()
+        res
+    } catch {
+        e => {
+            guard.release()
+            fail e
+        }
+    }
+    guard.release()
+    out
+}
+
+pub struct CreateDepSpec {
+    pub dep_type: str,
+    pub target_id: str,
+}
+
+pub struct CreateParams {
+    pub explicit_id: str,
+    pub title: str,
+    pub description: str,
+    pub notes: str,
+    pub design: str,
+    pub acceptance_criteria: str,
+    pub issue_type: str,
+    pub priority: i64,
+    pub parent_id: str,
+    pub assignee: str,
+    pub owner: str,
+    pub created_by: str,
+    pub defer_until: str,
+    pub lane: str,
+    pub paths: Vec<str>,
+    pub labels: Vec<str>,
+    pub initial_deps: Vec<CreateDepSpec>,
+}
+
+pub fn store_create(db_path: str, params: CreateParams) -> Issue needs { std.sys.Fs, std.sys.Clock } fails { BeadsError } {
+    let clean_title = params.title.trim()
+    if clean_title.is_empty() {
+        fail BeadsError.InvalidInput { message: "title is required" }
+    }
+    if !is_valid_type(params.issue_type) {
+        fail BeadsError.InvalidInput { message: "invalid issue type: ${params.issue_type}" }
+    }
+    if params.priority < 0 || params.priority > 4 {
+        fail BeadsError.InvalidInput { message: "priority must be 0..4" }
+    }
+
+    let lane_meta = format_lane_metadata(params.lane, params.paths.view_of())
+    let clean_desc = params.description.trim()
+    let full_desc = if clean_desc.is_empty() {
+        lane_meta
+    } else if lane_meta.is_empty() {
+        clean_desc
+    } else {
+        "$clean_desc\n$lane_meta"
+    }
+
+    ensure_db_ready(db_path, false)?
+    let now = now_rfc3339()
+    let now_ns = std.sys.Clock.now()
+
+    let lock = lock_write(db_path)?
+    let out = try {
+        let db = open_existing_db(db_path)?
+        let res = try {
+            let _ = db.exec("BEGIN IMMEDIATE") catch { e => fail map_db_err(e) }
+            let inner = try {
+                let resolved_parent = if !params.parent_id.is_empty() {
+                    resolve_issue_id_in_db(mut db, params.parent_id)?
+                } else {
+                    ""
+                }
+                let prefix = get_meta_in_db(mut db, "prefix", "bd")?
+                let id = if !params.explicit_id.trim().is_empty() {
+                    let cid = params.explicit_id.trim()
+                    if issue_exists_in_db(mut db, cid)? {
+                        fail BeadsError.InvalidInput { message: "issue id already exists: $cid" }
+                    }
+                    cid
+                } else {
+                    generate_unique_id(mut db, prefix, resolved_parent, clean_title, now_ns)?
+                }
+                let norm_defer = normalize_defer_until(params.defer_until)?
+                let ins: Vec<bsqlite.OwnedVal> = [
+                    bsqlite.OwnedVal.text(id),
+                    bsqlite.OwnedVal.text(clean_title),
+                    bsqlite.OwnedVal.text(full_desc),
+                    bsqlite.OwnedVal.text(params.notes),
+                    bsqlite.OwnedVal.text(params.design),
+                    bsqlite.OwnedVal.text(params.acceptance_criteria),
+                    bsqlite.OwnedVal.text("open"),
+                    bsqlite.OwnedVal.Int(params.priority),
+                    bsqlite.OwnedVal.text(params.issue_type),
+                    bsqlite.OwnedVal.text(params.assignee),
+                    bsqlite.OwnedVal.text(params.owner),
+                    bsqlite.OwnedVal.text(params.created_by),
+                    bsqlite.OwnedVal.text(norm_defer),
+                    bsqlite.OwnedVal.text(now),
+                    bsqlite.OwnedVal.text(now),
+                    bsqlite.OwnedVal.text(""),
+                    bsqlite.OwnedVal.text(""),
+                    bsqlite.OwnedVal.text(resolved_parent),
+                ]
+                let _ = db.exec_params(
+                    "INSERT INTO issues ($ISSUE_SELECT_COLS) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    ins.view_of(),
+                ) catch { e => fail map_db_err(e) }
+
+                let dep_count: u64 = 0
+                if !resolved_parent.is_empty() {
+                    if resolved_parent == id {
+                        fail BeadsError.SelfDependency { id: id.clone() }
+                    }
+                    let dp: Vec<bsqlite.OwnedVal> = [
+                        bsqlite.OwnedVal.text(id),
+                        bsqlite.OwnedVal.text(resolved_parent),
+                        bsqlite.OwnedVal.text("parent-child"),
+                        bsqlite.OwnedVal.text(now),
+                    ]
+                    let _ = db.exec_params(
+                        "INSERT OR IGNORE INTO deps (issue_id, depends_on_id, dep_type, created_at) VALUES (?, ?, ?, ?)",
+                        dp.view_of(),
+                    ) catch { e => fail map_db_err(e) }
+                    dep_count += 1
+                }
+
+                for spec in params.initial_deps {
+                    if !is_valid_dep_type(spec.dep_type) {
+                        fail BeadsError.InvalidInput { message: "invalid dep type: ${spec.dep_type}" }
+                    }
+                    let target = resolve_issue_id_in_db(mut db, spec.target_id)?
+                    if target == id {
+                        fail BeadsError.SelfDependency { id: id.clone() }
+                    }
+                    if spec.dep_type == "blocks" {
+                        let cur_deps = load_all_deps_in_db(mut db)?
+                        if would_create_cycle(cur_deps.view_of(), id, target) {
+                            fail BeadsError.CycleDetected { from_id: id.clone(), to_id: target.clone() }
+                        }
+                    }
+                    let dp: Vec<bsqlite.OwnedVal> = [
+                        bsqlite.OwnedVal.text(id),
+                        bsqlite.OwnedVal.text(target),
+                        bsqlite.OwnedVal.text(spec.dep_type),
+                        bsqlite.OwnedVal.text(now),
+                    ]
+                    let _ = db.exec_params(
+                        "INSERT OR IGNORE INTO deps (issue_id, depends_on_id, dep_type, created_at) VALUES (?, ?, ?, ?)",
+                        dp.view_of(),
+                    ) catch { e => fail map_db_err(e) }
+                    dep_count += 1
+                }
+
+                for lbl in params.labels {
+                    let clean_l = lbl.trim()
+                    if !clean_l.is_empty() {
+                        let lp: Vec<bsqlite.OwnedVal> = [
+                            bsqlite.OwnedVal.text(id),
+                            bsqlite.OwnedVal.text(clean_l),
+                        ]
+                        let _ = db.exec_params(
+                            "INSERT OR IGNORE INTO labels (issue_id, label) VALUES (?, ?)",
+                            lp.view_of(),
+                        ) catch { e => fail map_db_err(e) }
+                    }
+                }
+
+                let _ = db.exec("COMMIT") catch { e => fail map_db_err(e) }
+                Issue {
+                    id: move id,
+                    title: clean_title,
+                    description: full_desc,
+                    notes: params.notes.clone(),
+                    design: params.design.clone(),
+                    acceptance_criteria: params.acceptance_criteria.clone(),
+                    status: "open",
+                    priority: params.priority,
+                    issue_type: params.issue_type.clone(),
+                    assignee: params.assignee.clone(),
+                    owner: params.owner.clone(),
+                    created_by: params.created_by.clone(),
+                    defer_until: norm_defer,
+                    created_at: now.clone(),
+                    updated_at: now,
+                    closed_at: "",
+                    close_reason: "",
+                    parent: resolved_parent.clone(),
+                    parent_id: resolved_parent,
+                    dependency_count: dep_count,
+                    dependent_count: 0,
+                    comment_count: 0,
+                }
+            } catch {
+                e => {
+                    let _ = rollback_if_open(mut db)
+                    fail e
+                }
+            }
+            inner
+        } catch {
+            e => {
+                db.close()
+                fail e
+            }
+        }
+        db.close()
+        res
+    } catch {
+        e => {
+            lock.release()
+            fail e
+        }
+    }
+    lock.release()
+    out
+}

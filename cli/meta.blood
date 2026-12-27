@@ -1,0 +1,388 @@
+namespace bleeds
+
+priv fn cmd_label(sub: [str], mut g: GlobalOpts) needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } fails { BeadsError } {
+    if sub.is_empty() {
+        fail BeadsError.InvalidInput { message: "usage: bleeds label add|remove|list|list-all|propagate ..." }
+    }
+    let op = sub[0].clone()
+    let pos: Vec<str> = []
+    let j: u64 = 1
+    while j < sub.len() {
+        let tok = sub[j]
+        if tok.starts_with("-") {
+            if !consume_global_flag(sub, mut j, tok, mut g)? {
+                fail BeadsError.InvalidInput { message: "unknown flag for label $op: $tok" }
+            }
+        } else {
+            pos.push(tok.clone())
+        }
+        j += 1
+    }
+    let db_path = resolve_db_path(g.explicit_db)
+    if op == "add" || op == "remove" || op == "rm" {
+        require_writable(g, "label $op")?
+        if pos.len() < 2 { fail BeadsError.InvalidInput { message: "usage: bleeds label $op <id...> <label>" } }
+        let lbl = pos[pos.len() - 1].clone()
+        let ids = pos.slice(0, pos.len() - 1)
+        let n = if op == "add" {
+            store_label_add(db_path, ids.view_of(), lbl)?
+        } else {
+            store_label_rm(db_path, ids.view_of(), lbl)?
+        }
+        if g.json_mode {
+            write_json_pretty(LabelMutationOutput { label: lbl, affected: n })?
+        } else if !g.quiet_mode {
+            write_line("Updated label '$lbl' on $n issue(s).")?
+        }
+        return
+    }
+    if op == "list" {
+        if pos.is_empty() { fail BeadsError.InvalidInput { message: "usage: bleeds label list <id>" } }
+        let labels = store_label_list(db_path, pos[0], g.readonly)?
+        if g.json_mode { write_json_pretty(labels)? } else { for l in labels { write_line(l)? } }
+        return
+    }
+    if op == "list-all" {
+        let labels = store_label_list_all(db_path, g.readonly)?
+        if g.json_mode { write_json_pretty(labels)? } else { for lc in labels { write_line("${lc.label} (${lc.count})")? } }
+        return
+    }
+    if op == "propagate" {
+        require_writable(g, "label propagate")?
+        if pos.len() < 2 { fail BeadsError.InvalidInput { message: "usage: bleeds label propagate <parent_id> <label>" } }
+        let n = store_label_propagate(db_path, pos[0], pos[1])?
+        if g.json_mode {
+            write_json_pretty(LabelMutationOutput { label: pos[1].clone(), affected: n })?
+        } else if !g.quiet_mode {
+            write_line("Propagated label to $n child issue(s).")?
+        }
+        return
+    }
+    fail BeadsError.InvalidInput { message: "unknown label subcommand: $op" }
+}
+
+priv fn cmd_comments(sub: [str], mut g: GlobalOpts) needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } fails { BeadsError } {
+    let pos: Vec<str> = []
+    let body_file_opt = ""
+    let passthrough = false
+    let j: u64 = 0
+    while j < sub.len() {
+        let tok = sub[j]
+        if !passthrough && tok == "--" {
+            passthrough = true
+            j += 1
+            continue
+        }
+        if !passthrough && tok.starts_with("-") {
+            let (flag, inline_val) = split_long_flag(tok)
+            if flag == "-f" || flag == "--file" || flag == "--body-file" {
+                body_file_opt = take_flag_val(sub, mut j, flag, inline_val)?
+            } else if !consume_global_flag(sub, mut j, tok, mut g)? {
+                fail BeadsError.InvalidInput { message: "unknown flag for comments: $tok" }
+            }
+        } else {
+            pos.push(tok.clone())
+        }
+        j += 1
+    }
+    if pos.is_empty() {
+        fail BeadsError.InvalidInput { message: "usage: bleeds comments [add] <id> [body]" }
+    }
+    let db_path = resolve_db_path(g.explicit_db)
+    if pos[0] == "add" {
+        require_writable(g, "comments add")?
+        if pos.len() < 2 { fail BeadsError.InvalidInput { message: "usage: bleeds comments add <id> <text>" } }
+        let body = if !body_file_opt.is_empty() {
+            read_body_file(body_file_opt)?
+        } else if pos.len() >= 3 {
+            std.text.join(pos.slice(2, pos.len()), " ")
+        } else {
+            fail BeadsError.InvalidInput { message: "usage: bleeds comments add <id> <text>" }
+        }
+        let actor = default_actor(g.explicit_actor)
+        let cmt = store_comment_add(db_path, CommentAddParams { issue_id: pos[1].clone(), author: actor, body })?
+        if g.json_mode { write_json_pretty(cmt)? } else if !g.quiet_mode { write_line("Added comment #${cmt.id} to ${cmt.issue_id}")? }
+        return
+    }
+    let list = store_comments_list(db_path, pos[0], g.readonly)?
+    if g.json_mode {
+        write_json_pretty(list)?
+    } else if list.is_empty() {
+        if !g.quiet_mode { write_line("No comments.")? }
+    } else {
+        for c in list { write_line("#${c.id} (${c.author}, ${c.created_at}): ${c.body}")? }
+    }
+}
+
+priv fn cmd_remember(sub: [str], mut g: GlobalOpts) needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } fails { BeadsError } {
+    let key_hint = ""
+    let parts: Vec<str> = []
+    let j: u64 = 0
+    while j < sub.len() {
+        let tok = sub[j]
+        if tok.starts_with("-") {
+            let (flag, inline_val) = split_long_flag(tok)
+            if flag == "--key" || flag == "-k" {
+                key_hint = take_flag_val(sub, mut j, flag, inline_val)?
+            } else if consume_global_flag(sub, mut j, tok, mut g)? {
+                // handled
+            } else {
+                fail BeadsError.InvalidInput { message: "unknown flag for remember: $tok" }
+            }
+        } else {
+            parts.push(tok.clone())
+        }
+        j += 1
+    }
+    require_writable(g, "remember")?
+    let db_path = resolve_db_path(g.explicit_db)
+    let mem = store_remember(db_path, key_hint, std.text.join(parts, " "))?
+    if g.json_mode { write_json_pretty(mem)? } else if !g.quiet_mode { write_line("Remembered [${mem.key}]: ${mem.value}")? }
+}
+
+priv fn cmd_recall(sub: [str], mut g: GlobalOpts) needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } fails { BeadsError } {
+    let key = ""
+    let j: u64 = 0
+    while j < sub.len() {
+        let tok = sub[j]
+        if tok.starts_with("-") {
+            if !consume_global_flag(sub, mut j, tok, mut g)? {
+                fail BeadsError.InvalidInput { message: "unknown flag for recall: $tok" }
+            }
+        } else if key.is_empty() {
+            key = tok.clone()
+        }
+        j += 1
+    }
+    if key.is_empty() { fail BeadsError.InvalidInput { message: "recall requires a memory key" } }
+    let db_path = resolve_db_path(g.explicit_db)
+    let mem = store_recall(db_path, key, g.readonly)?
+    if g.json_mode { write_json_pretty(mem)? } else { write_line(mem.value)? }
+}
+
+priv fn cmd_memories(sub: [str], mut g: GlobalOpts) needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } fails { BeadsError } {
+    let parts: Vec<str> = []
+    let j: u64 = 0
+    while j < sub.len() {
+        let tok = sub[j]
+        if tok.starts_with("-") {
+            if !consume_global_flag(sub, mut j, tok, mut g)? {
+                fail BeadsError.InvalidInput { message: "unknown flag for memories: $tok" }
+            }
+        } else {
+            parts.push(tok.clone())
+        }
+        j += 1
+    }
+    let db_path = resolve_db_path(g.explicit_db)
+    let list = store_memories(db_path, std.text.join(parts, " "), g.readonly)?
+    if g.json_mode {
+        write_json_pretty(list)?
+    } else if list.is_empty() {
+        if !g.quiet_mode { write_line("No memories found.")? }
+    } else {
+        for m in list { write_line("${m.key}: ${m.value}")? }
+    }
+}
+
+priv fn cmd_forget(sub: [str], mut g: GlobalOpts) needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } fails { BeadsError } {
+    let key = ""
+    let j: u64 = 0
+    while j < sub.len() {
+        let tok = sub[j]
+        if tok.starts_with("-") {
+            if !consume_global_flag(sub, mut j, tok, mut g)? {
+                fail BeadsError.InvalidInput { message: "unknown flag for forget: $tok" }
+            }
+        } else if key.is_empty() {
+            key = tok.clone()
+        }
+        j += 1
+    }
+    if key.is_empty() { fail BeadsError.InvalidInput { message: "forget requires a memory key" } }
+    require_writable(g, "forget")?
+    let db_path = resolve_db_path(g.explicit_db)
+    let n = store_forget(db_path, key)?
+    if g.json_mode { write_line("{\"forgotten\":$n}")? } else if !g.quiet_mode { write_line("Forgot $n memory entry.")? }
+}
+
+priv fn cmd_kv(sub: [str], mut g: GlobalOpts) needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } fails { BeadsError } {
+    if sub.is_empty() { fail BeadsError.InvalidInput { message: "usage: bleeds kv set|get|list|delete ..." } }
+    let op = sub[0].clone()
+    let pos: Vec<str> = []
+    let j: u64 = 1
+    while j < sub.len() {
+        let tok = sub[j]
+        if tok.starts_with("-") {
+            if !consume_global_flag(sub, mut j, tok, mut g)? {
+                fail BeadsError.InvalidInput { message: "unknown flag for kv $op: $tok" }
+            }
+        } else {
+            pos.push(tok.clone())
+        }
+        j += 1
+    }
+    let db_path = resolve_db_path(g.explicit_db)
+    if op == "set" {
+        require_writable(g, "kv set")?
+        if pos.len() < 2 { fail BeadsError.InvalidInput { message: "usage: bleeds kv set <key> <value>" } }
+        let entry = store_kv_set(db_path, pos[0], std.text.join(pos.slice(1, pos.len()), " "))?
+        if g.json_mode { write_json_pretty(entry)? } else if !g.quiet_mode { write_line("${entry.key}=${entry.value}")? }
+        return
+    }
+    if op == "get" {
+        if pos.is_empty() { fail BeadsError.InvalidInput { message: "usage: bleeds kv get <key>" } }
+        let entry = store_kv_get(db_path, pos[0], g.readonly)?
+        if g.json_mode { write_json_pretty(entry)? } else { write_line(entry.value)? }
+        return
+    }
+    if op == "list" {
+        let list = store_kv_list(db_path, g.readonly)?
+        if g.json_mode { write_json_pretty(list)? } else { for e in list { write_line("${e.key}=${e.value}")? } }
+        return
+    }
+    if op == "delete" || op == "rm" || op == "del" {
+        require_writable(g, "kv delete")?
+        if pos.is_empty() { fail BeadsError.InvalidInput { message: "usage: bleeds kv delete <key>" } }
+        let n = store_kv_delete(db_path, pos[0])?
+        if g.json_mode { write_line("{\"deleted\":$n}")? } else if !g.quiet_mode { write_line("Deleted $n key(s).")? }
+        return
+    }
+    fail BeadsError.InvalidInput { message: "unknown kv subcommand: $op" }
+}
+
+priv fn cmd_export(sub: [str], mut g: GlobalOpts) needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } fails { BeadsError } {
+    let out_file = ""
+    let j: u64 = 0
+    while j < sub.len() {
+        let tok = sub[j]
+        let (flag, inline_val) = split_long_flag(tok)
+        if flag == "-o" || flag == "--output" {
+            out_file = take_flag_val(sub, mut j, flag, inline_val)?
+        } else if flag == "--all" || flag == "--scrub" || flag == "--force" {
+            // accepted cleanly
+        } else if consume_global_flag(sub, mut j, tok, mut g)? {
+            // handled
+        } else {
+            fail BeadsError.InvalidInput { message: "unknown flag for export: $tok" }
+        }
+        j += 1
+    }
+    let db_path = resolve_db_path(g.explicit_db)
+    let ndjson = store_export_ndjson(db_path, g.readonly)?
+    if out_file.is_empty() {
+        write_raw(ndjson)?
+    } else {
+        require_writable(g, "export -o")?
+        std.sys.Fs.write_atomic(out_file, std.bytes.of_str(ndjson).view_of()) catch { e => fail map_io_err(e) }
+        if !g.quiet_mode { write_line("Exported NDJSON to $out_file")? }
+    }
+}
+
+priv fn cmd_backup(cmd: str, sub: [str], mut g: GlobalOpts) needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } fails { BeadsError } {
+    let sub_op = ""
+    let out_dir_opt = ""
+    let restore_src = ""
+    let write_root_jsonl = false
+
+    let j: u64 = 0
+    while j < sub.len() {
+        let tok = sub[j]
+        if tok.starts_with("-") {
+            let (flag, inline_val) = split_long_flag(tok)
+            if flag == "--out" || flag == "-o" {
+                out_dir_opt = take_flag_val(sub, mut j, flag, inline_val)?
+            } else if flag == "--write-issues-jsonl" {
+                write_root_jsonl = eval_bool_flag(inline_val, flag)?
+            } else if flag == "--flush-only" || flag == "--force" || flag == "--no-push" || flag == "--no-pull" {
+                // compatibility flags
+            } else if consume_global_flag(sub, mut j, tok, mut g)? {
+                // handled
+            } else {
+                fail BeadsError.InvalidInput { message: "unknown flag for $cmd: $tok" }
+            }
+        } else if sub_op.is_empty() && cmd == "backup" {
+            if tok == "status" || tok == "restore" {
+                sub_op = tok.clone()
+            } else {
+                fail BeadsError.InvalidInput { message: "unknown backup subcommand '$tok' (use `backup`, `backup status`, `backup restore <dir>`, or `--out <dir>`)" }
+            }
+        } else if sub_op == "restore" && restore_src.is_empty() {
+            restore_src = tok.clone()
+        } else {
+            fail BeadsError.InvalidInput { message: "unexpected argument for $cmd: $tok" }
+        }
+        j += 1
+    }
+
+    let db_path = resolve_db_path(g.explicit_db)
+    let beads_dir = std.path.parent(db_path) catch { std.NotFound { .. } => ".beads" }
+    let default_backup_dir = std.path.join(beads_dir, "bleeds-backup")
+
+    if sub_op == "status" {
+        let exists_b = std.sys.Fs.exists(std.path.join(default_backup_dir, "issues.jsonl")) ?? false
+        if g.json_mode {
+            write_json_pretty(BackupStatusOutput { backup_dir: default_backup_dir, exists: exists_b })?
+        } else {
+            write_line("Backup dir: $default_backup_dir (exists: $exists_b)")?
+        }
+        return
+    }
+
+    if sub_op == "restore" {
+        require_writable(g, "backup restore")?
+        let src = if restore_src.is_empty() { default_backup_dir } else { restore_src }
+        let rep = store_import_bd_backup(db_path, src)?
+        if g.json_mode {
+            write_json_pretty(rep)?
+        } else if !g.quiet_mode {
+            write_line("Restored ${rep.issues_imported} issues, ${rep.deps_imported} deps, ${rep.labels_imported} labels, ${rep.comments_imported} comments, ${rep.memories_imported} memories, ${rep.kv_imported} kv from $src.")?
+        }
+        return
+    }
+
+    require_writable(g, cmd)?
+    let out_dir = if out_dir_opt.is_empty() { default_backup_dir } else { out_dir_opt }
+    // Only refresh root `.beads/issues.jsonl` if explicitly requested OR if it already exists in the repo (never dirty untracked repos).
+    let root_jsonl_already = std.sys.Fs.exists(std.path.join(beads_dir, "issues.jsonl")) ?? false
+    let rep = store_backup(db_path, out_dir, write_root_jsonl || root_jsonl_already)?
+    if g.json_mode {
+        write_json_pretty(rep)?
+    } else if !g.quiet_mode {
+        write_line("Backed up ${rep.issues_imported} issues, ${rep.deps_imported} deps, ${rep.labels_imported} labels, ${rep.comments_imported} comments, ${rep.memories_imported} memories, ${rep.kv_imported} kv to $out_dir.")?
+    }
+}
+
+priv fn cmd_import(sub: [str], mut g: GlobalOpts) needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } fails { BeadsError } {
+    let src = ""
+    let j: u64 = 0
+    while j < sub.len() {
+        let tok = sub[j]
+        if tok.starts_with("-") {
+            let (flag, inline_val) = split_long_flag(tok)
+            if flag == "-i" || flag == "--input" {
+                src = take_flag_val(sub, mut j, flag, inline_val)?
+            } else if consume_global_flag(sub, mut j, tok, mut g)? {
+                // handled
+            } else {
+                fail BeadsError.InvalidInput { message: "unknown flag for import: $tok" }
+            }
+        } else if src.is_empty() {
+            src = tok.clone()
+        } else {
+            fail BeadsError.InvalidInput { message: "unexpected extra argument for import: $tok" }
+        }
+        j += 1
+    }
+    if src.is_empty() {
+        fail BeadsError.InvalidInput { message: "import requires a backup directory or .jsonl file" }
+    }
+    require_writable(g, "import")?
+    let db_path = resolve_db_path(g.explicit_db)
+    let rep = store_import_bd_backup(db_path, src)?
+    if g.json_mode {
+        write_json_pretty(rep)?
+    } else if !g.quiet_mode {
+        write_line("Imported ${rep.issues_imported} issues, ${rep.deps_imported} deps, ${rep.labels_imported} labels, ${rep.comments_imported} comments, ${rep.memories_imported} memories, ${rep.kv_imported} kv.")?
+    }
+}

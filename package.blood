@@ -1,0 +1,6 @@
+Package {
+    name: "bleeds"
+    version: "0.2.0"
+    entry: "bleeds.main"
+    deps: [Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }]
+}

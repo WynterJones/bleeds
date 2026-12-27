@@ -1,0 +1,556 @@
+namespace bleeds
+
+pub struct ListFilter {
+    pub status: str,
+    pub include_all: bool,
+    pub ready_only: bool,
+    pub issue_type: str,
+    pub priority: Option<i64>,
+    pub assignee: str,
+    pub labels: Vec<str>,
+    pub parent_id: str,
+    pub id_filter: str,
+    pub title_contains: str,
+    pub desc_contains: str,
+    pub reverse: bool,
+    pub limit: u64,
+    pub readonly: bool,
+}
+
+pub fn default_list_filter(readonly: bool) -> ListFilter {
+    ListFilter {
+        status: "",
+        include_all: false,
+        ready_only: false,
+        issue_type: "",
+        priority: .None,
+        assignee: "",
+        labels: [],
+        parent_id: "",
+        id_filter: "",
+        title_contains: "",
+        desc_contains: "",
+        reverse: false,
+        limit: 50,
+        readonly,
+    }
+}
+
+priv fn load_issue_ids_with_label(mut db: bsqlite.Database, label: str) -> Set<str> needs { std.sys.Fs } fails { BeadsError } {
+    let out: Set<str> = Set.new()
+    let params: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.text(label)]
+    let rs = db.query_params("SELECT issue_id FROM labels WHERE label = ?", params.view_of()) catch { e => fail map_db_err(e) }
+    let i: u64 = 0
+    while i < rs.len() {
+        out.insert(cell_str(rs, i, 0))
+        i += 1
+    }
+    out
+}
+
+priv fn load_issue_ids_with_all_labels(mut db: bsqlite.Database, labels: [str]) -> Set<str> needs { std.sys.Fs } fails { BeadsError } {
+    let first = true
+    let acc: Set<str> = Set.new()
+    for lbl in labels {
+        let s = load_issue_ids_with_label(mut db, lbl)?
+        if first {
+            acc = move s
+            first = false
+        } else {
+            let next: Set<str> = Set.new()
+            for id in acc.items_view() {
+                if s.contains(id) {
+                    next.insert(id.clone())
+                }
+            }
+            acc = move next
+        }
+    }
+    acc
+}
+
+pub fn store_list(db_path: str, filter: ListFilter) -> Vec<Issue> needs { std.sys.Fs, std.sys.Clock } fails { BeadsError } {
+    ensure_db_ready(db_path, filter.readonly)?
+    let now_iso = now_rfc3339()
+    let guard = lock_read_opt(db_path, filter.readonly)?
+    let out = try {
+        let db = open_existing_ro(db_path)?
+        let res = try {
+            let deps = load_all_deps_in_db(mut db)?
+            let all = load_all_issues_in_db(mut db, deps.view_of())?
+            let ready_set: Set<str> = Set.new()
+            if filter.ready_only {
+                for r in compute_ready_issues_at(all.view_of(), deps.view_of(), now_iso) {
+                    ready_set.insert(r.id.clone())
+                }
+            }
+            let label_ids: Set<str> = if !filter.labels.is_empty() {
+                load_issue_ids_with_all_labels(mut db, filter.labels.view_of())?
+            } else {
+                Set.new()
+            }
+            let desc_ids: Set<str> = if !filter.parent_id.is_empty() {
+                let resolved_p = resolve_issue_id_in_db(mut db, filter.parent_id) catch {
+                    BeadsError.NotFound { .. } => filter.parent_id.clone()
+                    e => fail e
+                }
+                collect_descendants(resolved_p, all.view_of(), deps.view_of())
+            } else {
+                Set.new()
+            }
+            let title_needle = ascii_lower_str(filter.title_contains)
+            let desc_needle = ascii_lower_str(filter.desc_contains)
+
+            let items: Vec<Issue> = []
+            for it in all {
+                if filter.ready_only {
+                    if !ready_set.contains(it.id) {
+                        continue
+                    }
+                } else if !filter.status.is_empty() {
+                    if !matches_csv_value(filter.status, "all") && !matches_csv_value(filter.status, it.status) {
+                        continue
+                    }
+                } else if !filter.include_all && is_closed_status(it.status) {
+                    continue
+                }
+                if !filter.issue_type.is_empty() && !matches_csv_value(filter.issue_type, it.issue_type) {
+                    continue
+                }
+                if filter.priority is .Some(p) {
+                    if it.priority != p { continue }
+                }
+                if !filter.assignee.is_empty() && it.assignee != filter.assignee {
+                    continue
+                }
+                if !filter.labels.is_empty() && !label_ids.contains(it.id) {
+                    continue
+                }
+                if !filter.parent_id.is_empty() && !desc_ids.contains(it.id) {
+                    continue
+                }
+                if !filter.id_filter.is_empty() && !matches_csv_value(filter.id_filter, it.id) {
+                    continue
+                }
+                if !title_needle.is_empty() && !ascii_lower_str(it.title).contains(title_needle) {
+                    continue
+                }
+                if !desc_needle.is_empty() && !ascii_lower_str(it.description).contains(desc_needle) {
+                    continue
+                }
+                items.push(it.clone())
+            }
+            let ordered: Vec<Issue> = if filter.reverse {
+                let rev: Vec<Issue> = Vec.with_capacity(items.len())
+                let idx = items.len()
+                while idx > 0 {
+                    idx -= 1
+                    rev.push(items[idx].clone())
+                }
+                rev
+            } else {
+                move items
+            }
+            if filter.limit > 0 && ordered.len() > filter.limit {
+                ordered.slice(0, filter.limit)
+            } else {
+                ordered
+            }
+        } catch {
+            e => {
+                db.close()
+                fail e
+            }
+        }
+        db.close()
+        res
+    } catch {
+        e => {
+            guard.release()
+            fail e
+        }
+    }
+    guard.release()
+    out
+}
+
+pub fn store_show_many(db_path: str, ids: [str], readonly: bool) -> Vec<ShowDetail> needs { std.sys.Fs, std.sys.Clock } fails { BeadsError } {
+    if ids.is_empty() {
+        fail BeadsError.InvalidInput { message: "show requires at least one issue id" }
+    }
+    ensure_db_ready(db_path, readonly)?
+    let guard = lock_read_opt(db_path, readonly)?
+    let out = try {
+        let db = open_existing_ro(db_path)?
+        let res = try {
+            let deps = load_all_deps_in_db(mut db)?
+            let all_issues = load_all_issues_in_db(mut db, deps.view_of())?
+            let by_id: Map<str, Issue> = Map.new()
+            for it in all_issues {
+                by_id.insert(it.id.clone(), it.clone())
+            }
+            let details: Vec<ShowDetail> = []
+            for raw_id in ids {
+                let id = resolve_issue_id_in_db(mut db, raw_id)?
+                let issue = load_issue_by_id_in_db(mut db, id)?
+                let outgoing: Vec<Dep> = []
+                let incoming: Vec<Dep> = []
+                let dep_issues: Vec<DepIssueItem> = []
+                let dependent_issues: Vec<DepIssueItem> = []
+                for d in deps {
+                    if d.issue_id == id {
+                        outgoing.push(d.clone())
+                        if by_id.lookup(d.depends_on_id) is .Some(target_it) {
+                            dep_issues.push(DepIssueItem { issue: target_it, dependency_type: d.dep_type.clone() })
+                        }
+                    }
+                    if d.depends_on_id == id {
+                        incoming.push(d.clone())
+                        if by_id.lookup(d.issue_id) is .Some(src_it) {
+                            dependent_issues.push(DepIssueItem { issue: src_it, dependency_type: d.dep_type.clone() })
+                        }
+                    }
+                }
+                let labels = load_labels_for_issue_in_db(mut db, id)?
+                let comments = load_comments_for_issue_in_db(mut db, id)?
+                details.push(ShowDetail {
+                    issue,
+                    labels,
+                    dependencies: outgoing,
+                    dependents: incoming,
+                    dep_issues,
+                    dependent_issues,
+                    comments,
+                })
+            }
+            details
+        } catch {
+            e => {
+                db.close()
+                fail e
+            }
+        }
+        db.close()
+        res
+    } catch {
+        e => {
+            guard.release()
+            fail e
+        }
+    }
+    guard.release()
+    out
+}
+
+pub fn store_status(db_path: str, readonly: bool) -> StatusSummary needs { std.sys.Fs, std.sys.Clock } fails { BeadsError } {
+    ensure_db_ready(db_path, readonly)?
+    let now_iso = now_rfc3339()
+    let guard = lock_read_opt(db_path, readonly)?
+    let out = try {
+        let db = open_existing_ro(db_path)?
+        let res = try {
+            let deps = load_all_deps_in_db(mut db)?
+            let issues = load_all_issues_in_db(mut db, deps.view_of())?
+            compute_summary_at(issues.view_of(), deps.view_of(), now_iso)
+        } catch {
+            e => {
+                db.close()
+                fail e
+            }
+        }
+        db.close()
+        res
+    } catch {
+        e => {
+            guard.release()
+            fail e
+        }
+    }
+    guard.release()
+    out
+}
+
+pub struct ReadyFilter {
+    pub limit: u64,
+    pub issue_type: str,
+    pub parent_id: str,
+    pub assignee: str,
+    pub unassigned: bool,
+    pub labels: Vec<str>,
+    pub priority: Option<i64>,
+    pub readonly: bool,
+}
+
+pub fn default_ready_filter(limit: u64, readonly: bool) -> ReadyFilter {
+    ReadyFilter {
+        limit,
+        issue_type: "",
+        parent_id: "",
+        assignee: "",
+        unassigned: false,
+        labels: [],
+        priority: .None,
+        readonly,
+    }
+}
+
+pub fn store_ready(db_path: str, rf: ReadyFilter) -> ReadyOutput needs { std.sys.Fs, std.sys.Clock } fails { BeadsError } {
+    ensure_db_ready(db_path, rf.readonly)?
+    let now_iso = now_rfc3339()
+    let guard = lock_read_opt(db_path, rf.readonly)?
+    let out = try {
+        let db = open_existing_ro(db_path)?
+        let res = try {
+            let deps = load_all_deps_in_db(mut db)?
+            let issues = load_all_issues_in_db(mut db, deps.view_of())?
+            let summary = compute_summary_at(issues.view_of(), deps.view_of(), now_iso)
+            let all_ready = compute_ready_issues_at(issues.view_of(), deps.view_of(), now_iso)
+
+            let label_ids: Set<str> = if !rf.labels.is_empty() {
+                load_issue_ids_with_all_labels(mut db, rf.labels.view_of())?
+            } else {
+                Set.new()
+            }
+            let desc_ids: Set<str> = if !rf.parent_id.is_empty() {
+                let resolved_p = resolve_issue_id_in_db(mut db, rf.parent_id) catch {
+                    BeadsError.NotFound { .. } => rf.parent_id.clone()
+                    e => fail e
+                }
+                collect_descendants(resolved_p, issues.view_of(), deps.view_of())
+            } else {
+                Set.new()
+            }
+
+            let filtered: Vec<Issue> = []
+            for it in all_ready {
+                if !rf.issue_type.is_empty() && !matches_csv_value(rf.issue_type, it.issue_type) { continue }
+                if rf.unassigned && !it.assignee.is_empty() { continue }
+                if !rf.assignee.is_empty() && it.assignee != rf.assignee { continue }
+                if !rf.labels.is_empty() && !label_ids.contains(it.id) { continue }
+                if !rf.parent_id.is_empty() && !desc_ids.contains(it.id) { continue }
+                if rf.priority is .Some(p) {
+                    if it.priority != p { continue }
+                }
+                filtered.push(it.clone())
+            }
+
+            let ready: Vec<Issue> = if rf.limit > 0 && filtered.len() > rf.limit {
+                filtered.slice(0, rf.limit)
+            } else {
+                move filtered
+            }
+            let lanes = analyze_lanes(ready.view_of())
+            ReadyOutput { summary, ready, lanes }
+        } catch {
+            e => {
+                db.close()
+                fail e
+            }
+        }
+        db.close()
+        res
+    } catch {
+        e => {
+            guard.release()
+            fail e
+        }
+    }
+    guard.release()
+    out
+}
+
+pub fn store_blocked(db_path: str, parent_filter: str, readonly: bool) -> Vec<Issue> needs { std.sys.Fs, std.sys.Clock } fails { BeadsError } {
+    ensure_db_ready(db_path, readonly)?
+    let guard = lock_read_opt(db_path, readonly)?
+    let out = try {
+        let db = open_existing_ro(db_path)?
+        let res = try {
+            let deps = load_all_deps_in_db(mut db)?
+            let issues = load_all_issues_in_db(mut db, deps.view_of())?
+            let blocked = compute_blocked_issues(issues.view_of(), deps.view_of())
+            if parent_filter.is_empty() {
+                blocked
+            } else {
+                let resolved_p = resolve_issue_id_in_db(mut db, parent_filter) catch {
+                    BeadsError.NotFound { .. } => parent_filter.clone()
+                    e => fail e
+                }
+                let desc_ids = collect_descendants(resolved_p, issues.view_of(), deps.view_of())
+                let filtered: Vec<Issue> = []
+                for it in blocked {
+                    if desc_ids.contains(it.id) {
+                        filtered.push(it.clone())
+                    }
+                }
+                filtered
+            }
+        } catch {
+            e => {
+                db.close()
+                fail e
+            }
+        }
+        db.close()
+        res
+    } catch {
+        e => {
+            guard.release()
+            fail e
+        }
+    }
+    guard.release()
+    out
+}
+
+pub fn store_children(db_path: str, parent_id: str, readonly: bool) -> Vec<Issue> needs { std.sys.Fs, std.sys.Clock } fails { BeadsError } {
+    ensure_db_ready(db_path, readonly)?
+    let guard = lock_read_opt(db_path, readonly)?
+    let out = try {
+        let db = open_existing_ro(db_path)?
+        let res = try {
+            let pid = resolve_issue_id_in_db(mut db, parent_id)?
+            let deps = load_all_deps_in_db(mut db)?
+            let child_ids: Set<str> = Set.new()
+            for d in deps {
+                if d.dep_type == "parent-child" && d.depends_on_id == pid {
+                    child_ids.insert(d.issue_id.clone())
+                }
+            }
+            let all = load_all_issues_in_db(mut db, deps.view_of())?
+            let children: Vec<Issue> = []
+            for it in all {
+                if it.parent_id == pid || child_ids.contains(it.id) {
+                    children.push(it.clone())
+                }
+            }
+            children
+        } catch {
+            e => {
+                db.close()
+                fail e
+            }
+        }
+        db.close()
+        res
+    } catch {
+        e => {
+            guard.release()
+            fail e
+        }
+    }
+    guard.release()
+    out
+}
+
+pub struct SearchParams {
+    pub query: str,
+    pub status: str,
+    pub issue_type: str,
+    pub assignee: str,
+    pub label: str,
+    pub desc_contains: str,
+    pub limit: u64,
+    pub readonly: bool,
+}
+
+pub fn store_search(db_path: str, params: SearchParams) -> Vec<Issue> needs { std.sys.Fs, std.sys.Clock } fails { BeadsError } {
+    let srch_labels: Vec<str> = []
+    if !params.label.is_empty() {
+        for p in params.label.split(",") {
+            let c = p.trim()
+            if !c.is_empty() { srch_labels.push(move c) }
+        }
+    }
+    let items = store_list(db_path, ListFilter {
+        status: params.status.clone(),
+        include_all: params.status == "all",
+        ready_only: false,
+        issue_type: params.issue_type.clone(),
+        priority: .None,
+        assignee: params.assignee.clone(),
+        labels: srch_labels,
+        parent_id: "",
+        id_filter: "",
+        title_contains: "",
+        desc_contains: params.desc_contains.clone(),
+        reverse: false,
+        limit: 0,
+        readonly: params.readonly,
+    })?
+    let needle = ascii_lower_str(params.query.trim())
+    let out: Vec<Issue> = []
+    for it in items {
+        let hit = needle.is_empty()
+            || ascii_lower_str(it.id).contains(needle)
+            || ascii_lower_str(it.title).contains(needle)
+            || ascii_lower_str(it.description).contains(needle)
+        if hit {
+            out.push(it.clone())
+            if params.limit > 0 && out.len() >= params.limit {
+                break
+            }
+        }
+    }
+    out
+}
+
+pub fn store_count(db_path: str, filter: ListFilter) -> CountResult needs { std.sys.Fs, std.sys.Clock } fails { BeadsError } {
+    let items = store_list(db_path, ListFilter {
+        status: filter.status.clone(),
+        include_all: true,
+        ready_only: filter.ready_only,
+        issue_type: filter.issue_type.clone(),
+        priority: filter.priority,
+        assignee: filter.assignee.clone(),
+        labels: filter.labels.clone(),
+        parent_id: filter.parent_id.clone(),
+        id_filter: filter.id_filter.clone(),
+        title_contains: filter.title_contains.clone(),
+        desc_contains: filter.desc_contains.clone(),
+        reverse: false,
+        limit: 0,
+        readonly: filter.readonly,
+    })?
+    CountResult { count: items.len() }
+}
+
+pub fn store_count_by(db_path: str, filter: ListFilter, by: str) -> CountGroupedResult needs { std.sys.Fs, std.sys.Clock } fails { BeadsError } {
+    let items = store_list(db_path, ListFilter {
+        status: filter.status.clone(),
+        include_all: true,
+        ready_only: filter.ready_only,
+        issue_type: filter.issue_type.clone(),
+        priority: filter.priority,
+        assignee: filter.assignee.clone(),
+        labels: filter.labels.clone(),
+        parent_id: filter.parent_id.clone(),
+        id_filter: filter.id_filter.clone(),
+        title_contains: filter.title_contains.clone(),
+        desc_contains: filter.desc_contains.clone(),
+        reverse: false,
+        limit: 0,
+        readonly: filter.readonly,
+    })?
+    let buckets: Map<str, u64> = Map.new()
+    for it in items {
+        let key = if by == "status" {
+            it.status.clone()
+        } else if by == "priority" {
+            "P${it.priority}"
+        } else if by == "type" {
+            it.issue_type.clone()
+        } else if by == "assignee" {
+            if it.assignee.is_empty() { "(unassigned)" } else { it.assignee.clone() }
+        } else {
+            it.status.clone()
+        }
+        let cur = buckets.lookup(key) ?? 0
+        buckets.insert(move key, cur + 1)
+    }
+    let groups: Vec<CountGroup> = []
+    for k in buckets.keys_view() {
+        let c = buckets.lookup(k) ?? 0
+        groups.push(CountGroup { group: k.clone(), count: c })
+    }
+    CountGroupedResult { total: items.len(), groups }
+}

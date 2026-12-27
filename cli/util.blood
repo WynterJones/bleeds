@@ -1,0 +1,337 @@
+namespace bleeds
+
+priv const VERSION: str = "0.2.0"
+
+priv fn help_text() -> str {
+    """
+bleeds $VERSION — Pure-Blood drop-in replacement for Beads (bd), backed by bsqlite
+
+Usage:
+  bleeds [global flags] <command> [args...]
+
+Global Flags:
+  --db PATH       Override database path
+  --actor NAME    Actor identity (default: $$BD_ACTOR or $$USER)
+  --json          Output structured JSON (errors emitted as {"error": "..."})
+  -q, --quiet     Suppress non-essential output
+  --readonly      Block all mutations and database auto-creation
+
+Core Issues:
+  init [--prefix P] [--quiet]              Initialize .beads/bleeds.db
+  create <title> [-t TYPE] [-p 0-4|P0-P4]  Create issue (--description, --parent, --lane, --paths, --labels, --deps, --id, --acceptance, --defer)
+  q <title>                                Quick capture: create issue and print only its ID
+  list [--all] [--status S] [--type T]     List issues (--priority, --assignee, --label|-l, --parent, --ready, --reverse, --limit|-n N)
+  show <id...>                             Show full details, deps, labels, and comments
+  ready [-n|--limit N] [--lanes]           Unblocked open issues (-l|--label, --type, --parent, --assignee, --priority)
+  blocked [--parent ID]                    Show blocked issues
+  children <parent_id>                     List child issues of a parent/epic
+  search <query>                           Search issues across ID, title, and description
+  count [--by-status|priority|type|assignee] Count matching issues
+  status                                   Database overview & summary counts
+  claim <id> [--assignee ACTOR]            Atomically claim an issue (exclusive lock + BEGIN IMMEDIATE)
+  update <id...> [--claim] [--status S]    Update issue(s) (--priority, --type, --assignee, --title, --description, --notes, --append-notes, --design, --acceptance, --parent, --set-labels)
+  close <id...> [--reason TEXT]            Close one or more issues
+  reopen <id...>                           Reopen closed issues
+  delete <id...> [--force]                 Preview delete (pass --force to delete exact IDs)
+
+Dependencies, Labels, Comments, Memory & KV:
+  dep add|remove|rm|list|tree ...          Manage issue dependencies (cycle-checked for blocks)
+  label add|remove|list|list-all|propagate Manage issue labels
+  comments [add] <id> [body]               View or add issue comments
+  remember / recall / memories / forget    Persistent project memories (injected in `prime`)
+  kv set|get|list|delete                   Simple project key-value store
+
+Sync, Export & Ecosystem Drop-In:
+  export [-o FILE]                         Export lossless NDJSON to stdout (or file)
+  backup [status|restore DIR|--out DIR]    Atomic JSONL backup to .beads/bleeds-backup/ (never overwrites Dolt backup/)
+  sync [--flush-only]                      Atomic JSONL backup (compat alias; writes .beads/issues.jsonl only if already present)
+  import <backup-dir-or-jsonl>             Import bd JSONL backup (strict validation)
+  prime                                    Agent workflow context + memories (Claude SessionStart/PreCompact hook)
+  hooks run <hook>                         Git hook runner (pre-commit/post-merge/pre-push/post-checkout)
+  where / info / doctor / stale / graph    Inspect active DB location, stats, staleness, and DAG integrity
+"""
+}
+
+priv fn write_raw(s: str) needs { std.sys.Stdio } fails { BeadsError } {
+    std.sys.Stdio.write_out(std.bytes.of_str(s).view_of()) catch {
+        e => fail BeadsError.Io { message: "$e" }
+    }
+}
+
+priv fn write_line(s: str) needs { std.sys.Stdio } fails { BeadsError } {
+    write_raw("$s\n")?
+}
+
+priv fn write_json_pretty<T: std.Json>(val: T) needs { std.sys.Stdio } fails { BeadsError } {
+    let raw = std.json.encode(val)
+    let pretty = std.json.format_pretty(raw) ?? raw
+    write_line(pretty)?
+}
+
+priv fn write_json_raw_pretty(raw: str) needs { std.sys.Stdio } fails { BeadsError } {
+    let pretty = std.json.format_pretty(raw) ?? raw
+    write_line(pretty)?
+}
+
+priv fn format_issue_line(it: Issue) -> str {
+    let who = if it.assignee.is_empty() { "" } else { " @${it.assignee}" }
+    "[P${it.priority}] ${it.id} (${it.status}/${it.issue_type}$who) ${it.title}"
+}
+
+priv fn parse_u64_flag(val: str, flag: str) -> u64 fails { BeadsError } {
+    std.num.parse_u64(val) catch {
+        _ => fail BeadsError.InvalidInput { message: "invalid integer for $flag: $val" }
+    }
+}
+
+priv fn parse_bool_str(val: str, flag: str) -> bool fails { BeadsError } {
+    let lo = ascii_lower_str(val.trim())
+    if lo == "true" || lo == "1" || lo == "yes" { return true }
+    if lo == "false" || lo == "0" || lo == "no" { return false }
+    fail BeadsError.InvalidInput { message: "invalid boolean for $flag: $val" }
+}
+
+// Split `--flag=value` OR attached short flags like `-n0`, `-p1`, `-tbug` into (flag, .Some(value)).
+priv fn split_long_flag(tok: str) -> (str, Option<str>) {
+    if tok.starts_with("--") && tok.len() > 2 {
+        let eq_idx = tok.find("=") catch { std.NotFound { .. } => tok.len() }
+        if eq_idx < tok.len() && eq_idx > 2 {
+            return (tok[0..eq_idx].clone(), .Some(tok[(eq_idx + 1)..tok.len()].clone()))
+        }
+        return (tok.clone(), .None)
+    }
+    // Single-dash attached short value flags: -n0, -p1, -pP1, -tbug, -sopen, -ltag, -auser, -rreason, -dtext, -ofile, -kkey
+    if tok.starts_with("-") && !tok.starts_with("--") && tok.len() > 2 {
+        let ch = tok.byte(1)
+        if ch == 110 || ch == 112 || ch == 116 || ch == 115 || ch == 108 || ch == 97 || ch == 114 || ch == 100 || ch == 111 || ch == 107 || ch == 105 {
+            return (tok[0..2].clone(), .Some(tok[2..tok.len()].clone()))
+        }
+    }
+    (tok.clone(), .None)
+}
+
+priv fn read_body_file(path: str) -> str needs { std.sys.Fs, std.sys.Stdio } fails { BeadsError } {
+    if path == "-" {
+        return read_stdin_text()?
+    }
+    std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { .. } => fail BeadsError.Io { message: "failed to read body file: $path" }
+        std.Malformed { .. } => fail BeadsError.InvalidInput { message: "body file is not valid UTF-8: $path" }
+    }
+}
+
+priv fn eval_bool_flag(inline_val: Option<str>, flag: str) -> bool fails { BeadsError } {
+    match inline_val {
+        .Some(v) => parse_bool_str(v, flag)?,
+        .None => true,
+    }
+}
+
+priv fn read_stdin_text() -> str needs { std.sys.Stdio } fails { BeadsError } {
+    let bytes = std.sys.Stdio.read_all_bytes(1048576) catch {
+        e => fail BeadsError.Io { message: "failed reading stdin: $e" }
+    }
+    bytes.to_str() catch {
+        std.Malformed { .. } => fail BeadsError.InvalidInput { message: "stdin is not valid UTF-8" }
+    }
+}
+
+// Take flag value either from inline `--flag=val` or from next token in `args`.
+priv fn take_flag_val(args: [str], mut idx: u64, flag: str, inline_val: Option<str>) -> str fails { BeadsError } {
+    match inline_val {
+        .Some(v) => v.clone(),
+        .None => {
+            idx += 1
+            if idx >= args.len() {
+                fail BeadsError.InvalidInput { message: "missing value for $flag" }
+            }
+            args[idx].clone()
+        }
+    }
+}
+
+priv struct GlobalOpts {
+    pub explicit_db: str,
+    pub explicit_actor: str,
+    pub json_mode: bool,
+    pub quiet_mode: bool,
+    pub readonly: bool,
+}
+
+// Returns true if token was consumed as a global flag (never steals values of subcommand options because
+// subcommand parsers consume their own option values before consulting `consume_global_flag`).
+priv fn consume_global_flag(args: [str], mut idx: u64, tok: str, mut g: GlobalOpts) -> bool fails { BeadsError } {
+    let (flag, inline_val) = split_long_flag(tok)
+    if flag == "--db" {
+        g.explicit_db = take_flag_val(args, mut idx, "--db", inline_val)?
+        return true
+    }
+    if flag == "--actor" {
+        g.explicit_actor = take_flag_val(args, mut idx, "--actor", inline_val)?
+        return true
+    }
+    if flag == "--json" {
+        g.json_mode = match inline_val {
+            .Some(v) => parse_bool_str(v, "--json")?,
+            .None => true,
+        }
+        return true
+    }
+    if flag == "-q" || flag == "--quiet" {
+        g.quiet_mode = match inline_val {
+            .Some(v) => parse_bool_str(v, "--quiet")?,
+            .None => true,
+        }
+        return true
+    }
+    if flag == "--readonly" {
+        g.readonly = match inline_val {
+            .Some(v) => parse_bool_str(v, "--readonly")?,
+            .None => true,
+        }
+        return true
+    }
+    if flag == "--allow-stale" || flag == "--no-daemon" || flag == "--no-db" || flag == "--no-auto-flush" || flag == "--no-auto-import" || flag == "--sandbox" || flag == "-v" || flag == "--verbose" || flag == "--profile" {
+        return true
+    }
+    if flag == "--dolt-auto-commit" {
+        let _ = take_flag_val(args, mut idx, flag, inline_val)?
+        return true
+    }
+    false
+}
+
+priv fn require_writable(g: GlobalOpts, op: str) fails { BeadsError } {
+    if g.readonly {
+        fail BeadsError.ReadOnly { op: op.clone() }
+    }
+}
+
+priv fn resolve_db_path(explicit_db: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    if !explicit_db.is_empty() {
+        return explicit_db.clone()
+    }
+    if std.sys.Env.var("BLEEDS_DB") is .Some(v) {
+        if !v.trim().is_empty() { return v.trim() }
+    }
+    if std.sys.Env.var("BEADS_DB") is .Some(v) {
+        if !v.trim().is_empty() { return v.trim() }
+    }
+    if std.sys.Env.var("BEADS_DIR") is .Some(d) {
+        let clean_d = d.trim()
+        if !clean_d.is_empty() { return std.path.join(clean_d, "bleeds.db") }
+    }
+    match discover_beads_dir() {
+        .Some(bdir) => std.path.join(bdir, "bleeds.db")
+        .None => ".beads/bleeds.db"
+    }
+}
+
+priv fn default_actor(explicit_actor: str) -> str needs { std.sys.Env } {
+    if !explicit_actor.trim().is_empty() {
+        return explicit_actor.trim()
+    }
+    if std.sys.Env.var("BD_ACTOR") is .Some(v) {
+        if !v.trim().is_empty() { return v.trim() }
+    }
+    if std.sys.Env.var("USER") is .Some(u) {
+        if !u.trim().is_empty() { return u.trim() }
+    }
+    "agent"
+}
+
+priv fn split_csv(raw: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for part in raw.split(",") {
+        let c = part.trim()
+        if !c.is_empty() { out.push(move c) }
+    }
+    out
+}
+
+priv fn parse_dep_specs(raw: str) -> Vec<CreateDepSpec> fails { BeadsError } {
+    let out: Vec<CreateDepSpec> = []
+    for entry in split_csv(raw) {
+        let colon = entry.find(":") catch { std.NotFound { .. } => entry.len() }
+        if colon < entry.len() {
+            let dt = entry[0..colon].trim()
+            let tid = entry[(colon + 1)..entry.len()].trim()
+            if dt.is_empty() || tid.is_empty() {
+                fail BeadsError.InvalidInput { message: "invalid --deps spec: $entry" }
+            }
+            out.push(CreateDepSpec { dep_type: move dt, target_id: move tid })
+        } else {
+            out.push(CreateDepSpec { dep_type: "blocks", target_id: entry.clone() })
+        }
+    }
+    out
+}
+
+priv fn render_prime_output(db_path: str, readonly: bool) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { BeadsError } {
+    let beads_dir = std.path.parent(db_path) catch { std.NotFound { .. } => ".beads" }
+    let prime_override = std.path.join(beads_dir, "PRIME.md")
+    if (std.sys.Fs.exists(prime_override) ?? false) {
+        let custom_opt: Option<str> = try std.sys.Fs.read_text(prime_override)
+        if custom_opt is .Some(custom) {
+            write_raw(custom)?
+            return
+        }
+    }
+
+    let summary = store_status(db_path, readonly)?
+    let ready_out = store_ready(db_path, default_ready_filter(5, readonly))?
+    let mems = store_memories(db_path, "", readonly)?
+
+    let buf = std.bytes.Bytes.with_capacity(2048)
+    buf.push_str("# Beads Workflow Context (bleeds $VERSION · bsqlite)\n\n")
+    buf.push_str("> **Context Recovery**: Auto-injected by `bd prime` (`bleeds prime`) on SessionStart & PreCompact.\n")
+    buf.push_str("> **Project Status**: ${summary.total_issues} total · ${summary.open_issues} open · ${summary.ready_issues} ready · ${summary.in_progress_issues} in_progress · ${summary.blocked_issues} blocked · ${summary.closed_issues} closed\n\n")
+    buf.push_str("## Core Rules\n")
+    buf.push_str("- Track active agent tasks & dependencies via `bd ready`, `bd create`, `bd update <id> --claim`, `bd close <id>`.\n")
+    buf.push_str("- Persist cross-session repo insights via `bd remember \"insight\" --key slug` (search: `bd memories`).\n")
+    buf.push_str("- Local SQLite (`.beads/bleeds.db`) is updated immediately; run `bd backup` for a JSONL snapshot.\n")
+
+    if !ready_out.ready.is_empty() {
+        buf.push_str("\n## Ready Work (top ${ready_out.ready.len()})\n")
+        for it in ready_out.ready {
+            buf.push_str("- ${format_issue_line(it)}\n")
+        }
+        if ready_out.lanes.parallel_safe_count >= 2 {
+            buf.push_str("- Lanes (${ready_out.lanes.mode}): ${ready_out.lanes.recommendation}\n")
+        }
+    }
+
+    if !mems.is_empty() {
+        buf.push_str("\n## Persistent Memories (${mems.len()})\n")
+        let limit = if mems.len() > 20 { 20 } else { mems.len() }
+        let i: u64 = 0
+        while i < limit {
+            let m = mems[i]
+            buf.push_str("- **${m.key}**: ${m.value}\n")
+            i += 1
+        }
+    }
+
+    let text = buf.to_str() ?? ""
+    write_raw(text)?
+}
+
+priv fn has_help_flag(args: [str]) -> bool {
+    for a in args {
+        if a == "--" { return false }
+        if a == "-h" || a == "--help" { return true }
+    }
+    false
+}
+
+priv fn check_json_hint(args: [str]) -> bool {
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i]
+        if a == "--" { break }
+        if a == "--json" || a == "--json=true" { return true }
+        if a == "--json=false" { return false }
+        i += 1
+    }
+    false
+}

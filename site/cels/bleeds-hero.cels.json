@@ -1,0 +1,547 @@
+{
+  "id": "bleeds-hero",
+  "width": 1280,
+  "height": 960,
+  "fps": 30,
+  "duration_ms": 1500,
+  "looping": false,
+  "bg": "transparent",
+  "poster_ms": 1500,
+  "nodes": [
+    {
+      "id": "ground-shadow",
+      "kind": "ellipse",
+      "w": 840,
+      "h": 88,
+      "fill": "#E11D4822",
+      "x": 640,
+      "y": 838,
+      "scale": [
+        {
+          "t": 0,
+          "v": 0.78,
+          "ease": "crisp"
+        },
+        {
+          "t": 540,
+          "v": 1.0
+        }
+      ],
+      "opacity": [
+        {
+          "t": 0,
+          "v": 0.25,
+          "ease": "crisp"
+        },
+        {
+          "t": 460,
+          "v": 1.0
+        }
+      ]
+    },
+    {
+      "id": "bleeds-core",
+      "kind": "image",
+      "asset": "../img/brand/bleeds-icon.webp",
+      "in_ms": 0,
+      "w": 390,
+      "h": 400,
+      "x": 640,
+      "y": [
+        {
+          "t": 0,
+          "v": 520,
+          "ease": "spring_pop"
+        },
+        {
+          "t": 620,
+          "v": 495
+        }
+      ],
+      "scale": [
+        {
+          "t": 0,
+          "v": 0.72,
+          "ease": "spring_pop"
+        },
+        {
+          "t": 620,
+          "v": 1.0
+        }
+      ],
+      "rot": [
+        {
+          "t": 0,
+          "v": -10,
+          "ease": "spring_settle"
+        },
+        {
+          "t": 720,
+          "v": -2
+        }
+      ],
+      "interact": {
+        "parallax": 12,
+        "hover_lift": 10,
+        "hover_scale": 1.04,
+        "press_scale": 0.94,
+        "select_lift": 16,
+        "select_scale": 1.08,
+        "dim_unselected": 0.72,
+        "clickable": true,
+        "label": "BLEEDS Core",
+        "event": "core"
+      }
+    },
+    {
+      "id": "n-sqlite",
+      "kind": "image",
+      "asset": "../img/nodes/node-sqlite.webp",
+      "in_ms": 120,
+      "w": 196,
+      "h": 200,
+      "x": [
+        {
+          "t": 120,
+          "v": 640,
+          "ease": "spring_pop"
+        },
+        {
+          "t": 800,
+          "v": 224
+        }
+      ],
+      "y": [
+        {
+          "t": 120,
+          "v": 495,
+          "ease": "spring_pop"
+        },
+        {
+          "t": 800,
+          "v": 240
+        }
+      ],
+      "scale": [
+        {
+          "t": 120,
+          "v": 0.42,
+          "ease": "spring_pop"
+        },
+        {
+          "t": 740,
+          "v": 1.0
+        }
+      ],
+      "rot": [
+        {
+          "t": 120,
+          "v": -19.8,
+          "ease": "spring_settle"
+        },
+        {
+          "t": 800,
+          "v": -9
+        }
+      ],
+      "opacity": [
+        {
+          "t": 120,
+          "v": 0.0,
+          "ease": "crisp"
+        },
+        {
+          "t": 300,
+          "v": 1.0
+        }
+      ],
+      "interact": {
+        "parallax": 8,
+        "hover_lift": 14,
+        "hover_scale": 1.06,
+        "press_scale": 0.92,
+        "select_lift": 22,
+        "select_scale": 1.13,
+        "dim_unselected": 0.56,
+        "clickable": true,
+        "label": "Local SQLite",
+        "event": "sqlite"
+      }
+    },
+    {
+      "id": "n-speed",
+      "kind": "image",
+      "asset": "../img/nodes/node-speed.webp",
+      "in_ms": 210,
+      "w": 192,
+      "h": 190,
+      "x": [
+        {
+          "t": 210,
+          "v": 640,
+          "ease": "spring_pop"
+        },
+        {
+          "t": 890,
+          "v": 640
+        }
+      ],
+      "y": [
+        {
+          "t": 210,
+          "v": 495,
+          "ease": "spring_pop"
+        },
+        {
+          "t": 890,
+          "v": 146
+        }
+      ],
+      "scale": [
+        {
+          "t": 210,
+          "v": 0.42,
+          "ease": "spring_pop"
+        },
+        {
+          "t": 830,
+          "v": 1.0
+        }
+      ],
+      "rot": [
+        {
+          "t": 210,
+          "v": -4.4,
+          "ease": "spring_settle"
+        },
+        {
+          "t": 890,
+          "v": -2
+        }
+      ],
+      "opacity": [
+        {
+          "t": 210,
+          "v": 0.0,
+          "ease": "crisp"
+        },
+        {
+          "t": 390,
+          "v": 1.0
+        }
+      ],
+      "interact": {
+        "parallax": 9,
+        "hover_lift": 14,
+        "hover_scale": 1.06,
+        "press_scale": 0.92,
+        "select_lift": 22,
+        "select_scale": 1.13,
+        "dim_unselected": 0.56,
+        "clickable": true,
+        "label": "6.5 ms Speed",
+        "event": "speed"
+      }
+    },
+    {
+      "id": "n-lock",
+      "kind": "image",
+      "asset": "../img/nodes/node-lock.webp",
+      "in_ms": 300,
+      "w": 168,
+      "h": 226,
+      "x": [
+        {
+          "t": 300,
+          "v": 640,
+          "ease": "spring_pop"
+        },
+        {
+          "t": 980,
+          "v": 1054
+        }
+      ],
+      "y": [
+        {
+          "t": 300,
+          "v": 495,
+          "ease": "spring_pop"
+        },
+        {
+          "t": 980,
+          "v": 240
+        }
+      ],
+      "scale": [
+        {
+          "t": 300,
+          "v": 0.42,
+          "ease": "spring_pop"
+        },
+        {
+          "t": 920,
+          "v": 1.0
+        }
+      ],
+      "rot": [
+        {
+          "t": 300,
+          "v": 17.6,
+          "ease": "spring_settle"
+        },
+        {
+          "t": 980,
+          "v": 8
+        }
+      ],
+      "opacity": [
+        {
+          "t": 300,
+          "v": 0.0,
+          "ease": "crisp"
+        },
+        {
+          "t": 480,
+          "v": 1.0
+        }
+      ],
+      "interact": {
+        "parallax": 8,
+        "hover_lift": 14,
+        "hover_scale": 1.06,
+        "press_scale": 0.92,
+        "select_lift": 22,
+        "select_scale": 1.13,
+        "dim_unselected": 0.56,
+        "clickable": true,
+        "label": "Linear Locks",
+        "event": "lock"
+      }
+    },
+    {
+      "id": "n-dag",
+      "kind": "image",
+      "asset": "../img/nodes/node-dag.webp",
+      "in_ms": 390,
+      "w": 166,
+      "h": 232,
+      "x": [
+        {
+          "t": 390,
+          "v": 640,
+          "ease": "spring_pop"
+        },
+        {
+          "t": 1070,
+          "v": 196
+        }
+      ],
+      "y": [
+        {
+          "t": 390,
+          "v": 495,
+          "ease": "spring_pop"
+        },
+        {
+          "t": 1070,
+          "v": 650
+        }
+      ],
+      "scale": [
+        {
+          "t": 390,
+          "v": 0.42,
+          "ease": "spring_pop"
+        },
+        {
+          "t": 1010,
+          "v": 1.0
+        }
+      ],
+      "rot": [
+        {
+          "t": 390,
+          "v": -15.400000000000002,
+          "ease": "spring_settle"
+        },
+        {
+          "t": 1070,
+          "v": -7
+        }
+      ],
+      "opacity": [
+        {
+          "t": 390,
+          "v": 0.0,
+          "ease": "crisp"
+        },
+        {
+          "t": 570,
+          "v": 1.0
+        }
+      ],
+      "interact": {
+        "parallax": 10,
+        "hover_lift": 14,
+        "hover_scale": 1.06,
+        "press_scale": 0.92,
+        "select_lift": 22,
+        "select_scale": 1.13,
+        "dim_unselected": 0.56,
+        "clickable": true,
+        "label": "Pure DAG",
+        "event": "dag"
+      }
+    },
+    {
+      "id": "n-daemon",
+      "kind": "image",
+      "asset": "../img/nodes/node-zero-daemon.webp",
+      "in_ms": 480,
+      "w": 196,
+      "h": 204,
+      "x": [
+        {
+          "t": 480,
+          "v": 640,
+          "ease": "spring_pop"
+        },
+        {
+          "t": 1160,
+          "v": 1068
+        }
+      ],
+      "y": [
+        {
+          "t": 480,
+          "v": 495,
+          "ease": "spring_pop"
+        },
+        {
+          "t": 1160,
+          "v": 652
+        }
+      ],
+      "scale": [
+        {
+          "t": 480,
+          "v": 0.42,
+          "ease": "spring_pop"
+        },
+        {
+          "t": 1100,
+          "v": 1.0
+        }
+      ],
+      "rot": [
+        {
+          "t": 480,
+          "v": 15.400000000000002,
+          "ease": "spring_settle"
+        },
+        {
+          "t": 1160,
+          "v": 7
+        }
+      ],
+      "opacity": [
+        {
+          "t": 480,
+          "v": 0.0,
+          "ease": "crisp"
+        },
+        {
+          "t": 660,
+          "v": 1.0
+        }
+      ],
+      "interact": {
+        "parallax": 10,
+        "hover_lift": 14,
+        "hover_scale": 1.06,
+        "press_scale": 0.92,
+        "select_lift": 22,
+        "select_scale": 1.13,
+        "dim_unselected": 0.56,
+        "clickable": true,
+        "label": "Zero Daemon",
+        "event": "daemon"
+      }
+    },
+    {
+      "id": "n-agents",
+      "kind": "image",
+      "asset": "../img/nodes/node-agents.webp",
+      "in_ms": 570,
+      "w": 236,
+      "h": 170,
+      "x": [
+        {
+          "t": 570,
+          "v": 640,
+          "ease": "spring_pop"
+        },
+        {
+          "t": 1250,
+          "v": 640
+        }
+      ],
+      "y": [
+        {
+          "t": 570,
+          "v": 495,
+          "ease": "spring_pop"
+        },
+        {
+          "t": 1250,
+          "v": 810
+        }
+      ],
+      "scale": [
+        {
+          "t": 570,
+          "v": 0.42,
+          "ease": "spring_pop"
+        },
+        {
+          "t": 1190,
+          "v": 1.0
+        }
+      ],
+      "rot": [
+        {
+          "t": 570,
+          "v": 4.4,
+          "ease": "spring_settle"
+        },
+        {
+          "t": 1250,
+          "v": 2
+        }
+      ],
+      "opacity": [
+        {
+          "t": 570,
+          "v": 0.0,
+          "ease": "crisp"
+        },
+        {
+          "t": 750,
+          "v": 1.0
+        }
+      ],
+      "interact": {
+        "parallax": 11,
+        "hover_lift": 14,
+        "hover_scale": 1.06,
+        "press_scale": 0.92,
+        "select_lift": 22,
+        "select_scale": 1.13,
+        "dim_unselected": 0.56,
+        "clickable": true,
+        "label": "Drop-In Agents",
+        "event": "agents"
+      }
+    }
+  ]
+}

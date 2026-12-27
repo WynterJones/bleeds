@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="en" data-calm="false">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Bleeds Docs & CLI Reference — Install, SQLite & Worktrees</title>
+  <meta name="description" content="Complete Bleeds documentation: one-line install, drop-in bd mode, every CLI command, SQLite interop, linked git worktrees, and frequently asked questions." />
+  <meta name="theme-color" content="#05070e" />
+  <link rel="canonical" href="https://bleeds.wynter.ai/docs/" />
+  <link rel="icon" href="/favicon.ico" sizes="32x32" />
+  <link rel="icon" type="image/png" href="/favicon.png" />
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="Bleeds" />
+  <meta property="og:title" content="Bleeds Docs & CLI Reference — Install, SQLite & Worktrees" />
+  <meta property="og:description" content="Complete Bleeds documentation: one-line install, drop-in bd mode, every CLI command, SQLite interop, linked git worktrees, and frequently asked questions." />
+  <meta property="og:url" content="https://bleeds.wynter.ai/docs/" />
+  <meta property="og:image" content="https://bleeds.wynter.ai/og.png" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="Bleeds Docs & CLI Reference — Install, SQLite & Worktrees" />
+  <meta name="twitter:description" content="Complete Bleeds documentation: one-line install, drop-in bd mode, every CLI command, SQLite interop, linked git worktrees, and frequently asked questions." />
+  <meta name="twitter:image" content="https://bleeds.wynter.ai/og.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@700;800&family=Barlow:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&display=optional" rel="stylesheet" />
+  <link rel="stylesheet" href="/assets/bleeds-2dd24bbdac.css" />
+  <script defer data-domain="bleeds.wynter.ai,all.wynter.ai" src="https://stats.wynter.ai/js/script.outbound-links.tagged-events.js"></script>
+  
+  <script type="application/ld+json">{"@context":"https://schema.org","@type":"FAQPage","mainEntity":[{"@type":"Question","name":"Does Bleeds corrupt or overwrite my existing Beads Dolt files?","acceptedAnswer":{"@type":"Answer","text":"No. Bleeds writes to .beads/bleeds.db and gitignored .beads/bleeds-backup/, leaving existing .beads/backup/ and Dolt directories completely untouched."}},{"@type":"Question","name":"Can I inspect the database with standard sqlite3?","acceptedAnswer":{"@type":"Answer","text":"Yes. Bleeds stores issues, deps, labels, comments, memories, and kv in a standard SQLite 3 database file at .beads/bleeds.db."}},{"@type":"Question","name":"How does Bleeds handle linked git worktrees?","acceptedAnswer":{"@type":"Answer","text":"Bleeds checks git commondir automatically so linked worktrees share the primary repository .beads/bleeds.db without duplicating task state."}}]}</script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to main content</a>
+  <header class="site-header">
+    <div class="wrap nav-bar">
+      <a class="brand-link" href="/" aria-label="Bleeds home">
+        <img class="brand-sticker" src="/img/brand/bleeds-logo.webp" alt="BLEEDS" width="178" height="58" decoding="async" />
+      </a>
+      <nav aria-label="Primary">
+        <ul class="nav-links">
+          <li><a href="/">Overview</a></li>
+          <li><a href="/vs-beads/">vs Beads</a></li>
+          <li><a href="/docs/" aria-current="page">Docs & CLI</a></li>
+          <li><a href="/agents/">For AI Agents</a></li>
+        </ul>
+      </nav>
+      <div class="nav-actions">
+        <button type="button" class="calm-btn" data-calm-toggle aria-pressed="false" title="Pause scroll effects and ambient motion">
+          <span class="calm-dot" aria-hidden="true"></span>
+          <span data-calm-label>Calm Mode</span>
+        </button>
+        <a class="btn btn-primary btn-sm nav-cta-mini" href="/#install">Install</a>
+        <button type="button" class="menu-btn" popovertarget="mobile-nav" aria-label="Open menu">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
+            <line x1="3" y1="7" x2="21" y2="7"></line>
+            <line x1="3" y1="12" x2="21" y2="12"></line>
+            <line x1="3" y1="17" x2="21" y2="17"></line>
+          </svg>
+        </button>
+      </div>
+    </div>
+    <nav id="mobile-nav" popover aria-label="Mobile navigation">
+      <ul class="mobile-nav-list">
+        <li><a href="/">Overview</a></li>
+        <li><a href="/vs-beads/">vs Beads</a></li>
+        <li><a href="/docs/" aria-current="page">Docs & CLI</a></li>
+        <li><a href="/agents/">For AI Agents</a></li>
+        <li><a href="/#install">Install Bleeds</a></li>
+      </ul>
+    </nav>
+  </header>
+  <main id="main">
+    <section class="sub-hero">
+      <div class="wrap">
+        <h1 class="hero-title">Install &amp; <span class="crimson">CLI Reference</span></h1>
+        <p class="lead" style="margin-top: 16px;">
+          Everything you need to install Bleeds, migrate existing repos automatically, and run every task-graph command from the terminal or scripts.
+        </p>
+      </div>
+    </section>
+
+    <section class="prose-section">
+      <div class="wrap" style="display: grid; gap: 36px;">
+        <article class="card">
+          <h2 style="font-size: 2rem;">1. Installation</h2>
+          <p style="margin-top: 10px; color: var(--muted); text-wrap: balance;">
+            On Apple Silicon macOS, the installer fetches the verified release archive from Bunny CDN and installs to <code>~/.local/bin/bleeds</code>. Add <code>--as-bd</code> to link <code>bd</code> while preserving any existing binary as <code>bd-dolt</code> cleanly.
+          </p>
+          <pre class="code-block" style="margin-top: 14px;"><code># Install standalone bleeds binary
+curl -fsSL https://bleeds.wynter.ai/install.sh | sh
+
+# Or install as drop-in bd replacement
+curl -fsSL https://bleeds.wynter.ai/install.sh | sh -s -- --as-bd
+
+# Build from source (Linux x86-64/arm64 or macOS with Blood installed)
+git clone https://github.com/WynterJones/bleeds.git && cd bleeds
+blood build -o ./bleeds && install -m 755 ./bleeds ~/.local/bin/bleeds</code></pre>
+        </article>
+
+        <article class="card">
+          <h2 style="font-size: 2rem;">2. Command Reference</h2>
+          <p style="margin-top: 8px; color: var(--muted);">
+            Global flags work before or after the subcommand: <code>--json</code>, <code>--readonly</code>, <code>-q</code>/<code>--quiet</code>, <code>--db PATH</code>, <code>--actor NAME</code>. Environment variables <code>BLEEDS_DB</code>, <code>BEADS_DB</code>, <code>BEADS_DIR</code>, and <code>BD_ACTOR</code> are all respected.
+          </p>
+          <div style="overflow-x: auto; margin-top: 16px;">
+            <table class="cmd-table">
+              <thead>
+                <tr>
+                  <th>Command</th>
+                  <th>What it does</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr><td><code>bleeds init [--prefix P]</code></td><td>Initialize <code>.beads/bleeds.db</code> (or atomically import existing legacy JSONL if present).</td></tr>
+                <tr><td><code>bleeds create "Title" [-p1] [-tbug] [--parent ID] [--deps blocks:ID] [--lane L --paths "a/**"] [--body-file -]</code></td><td>Create an issue with priority (<code>0-4</code> or <code>P0-P4</code>), type, work-lane globs, labels, dependencies, or piped description. Aliases: <code>q</code> (quiet ID-only) and <code>new</code>.</td></tr>
+                <tr><td><code>bleeds ready [--lanes] [-n N] [-l a,b] [-u] [--parent ID] [--json]</code></td><td>List unblocked, non-deferred open tasks sorted by priority, with optional parallel work-lane overlap analysis.</td></tr>
+                <tr><td><code>bleeds list [--all] [-s open,in_progress] [-t T] [-l a,b] [-n0] [-r]</code></td><td>Filter issues across status, type, labels (all required), assignee, parent descendants, title, or description.</td></tr>
+                <tr><td><code>bleeds show &lt;id...&gt; [--json]</code></td><td>Show full issue details, labels, dependencies, dependents, and comments.</td></tr>
+                <tr><td><code>bleeds update &lt;id...&gt; [--claim] [-s S] [-p P] [--defer +2d] [--append-notes TXT]</code></td><td>Atomically claim (CAS with exclusive OS lock) or update fields, deferrals, parent, and labels.</td></tr>
+                <tr><td><code>bleeds close &lt;id...&gt; [-r "Reason"]</code> / <code>reopen &lt;id...&gt;</code></td><td>Close or reopen one or more issues.</td></tr>
+                <tr><td><code>bleeds delete &lt;id...&gt; [--force]</code></td><td>Safe preview by default (refuses if dependents exist). Pass <code>--force</code> with exact IDs to delete and clear surviving child parent links.</td></tr>
+                <tr><td><code>bleeds dep add|remove|list|tree ...</code></td><td>Manage dependencies with cycle detection on <code>blocks</code> and direction filtering (<code>down</code>, <code>up</code>, <code>both</code>).</td></tr>
+                <tr><td><code>bleeds graph [id] [--all] [--json]</code></td><td>Inspect outgoing dependencies and child subtrees for an issue or the entire repository.</td></tr>
+                <tr><td><code>bleeds stale [--days N] [--status S] [-n N]</code></td><td>Find open issues not updated within N days.</td></tr>
+                <tr><td><code>bleeds remember "fact" --key slug</code> / <code>memories</code> / <code>recall</code> / <code>forget</code></td><td>Store persistent repo memories injected automatically during <code>bleeds prime</code>.</td></tr>
+                <tr><td><code>bleeds export [-o FILE]</code> / <code>backup [status|restore DIR]</code> / <code>import PATH</code></td><td>Lossless NDJSON export, isolated <code>.beads/bleeds-backup/</code> snapshots, and strict transactional JSONL import.</td></tr>
+                <tr><td><code>bleeds prime</code> / <code>doctor</code> / <code>where</code> / <code>types</code> / <code>kv</code></td><td>Session context injection, DAG integrity check, DB path lookup, type catalog, and project key-value store.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </article>
+
+        <div>
+          <h2 style="font-size: 2rem; margin-bottom: 16px;">3. Frequently Asked Questions</h2>
+          <div class="faq-list">
+            <details class="faq-item" open>
+              <summary>Does Bleeds touch or overwrite my existing Beads Dolt data?</summary>
+              <p>No. Bleeds reads legacy <code>.beads/backup/</code> once to build <code>.beads/bleeds.db</code> via an atomic temp file and rename. Its own backups write only to gitignored <code>.beads/bleeds-backup/</code>, leaving Dolt files untouched.</p>
+            </details>
+            <details class="faq-item">
+              <summary>Can I run sqlite3 directly on .beads/bleeds.db?</summary>
+              <p>Yes. It is a plain SQLite 3 database with tables <code>meta</code>, <code>issues</code>, <code>deps</code>, <code>labels</code>, <code>comments</code>, <code>memories</code>, and <code>kv</code>. Run <code>sqlite3 .beads/bleeds.db "SELECT id, status, title FROM issues;"</code> anytime.</p>
+            </details>
+            <details class="faq-item">
+              <summary>What happens if 16 agents run commands at the exact same millisecond?</summary>
+              <p>Every write takes a linear exclusive OS lock (<code>std.sys.Fs.Lock</code>) plus SQLite <code>BEGIN IMMEDIATE</code>. Concurrent creates serialize cleanly (16/16 succeed) and concurrent <code>--claim</code> races guarantee exactly 1 winner with 15 clean <code>already claimed</code> rejections.</p>
+            </details>
+            <details class="faq-item">
+              <summary>How does --readonly behave on read-only directories?</summary>
+              <p>With <code>--readonly</code>, Bleeds opens SQLite read-only without creating a lock file or auto-creating a database, and refuses every mutation including pre-commit backup hooks.</p>
+            </details>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+  <script defer src="https://wynter.ai/widgets/ecosystem.js"></script>
+  <wynter-ecosystem theme="dark"></wynter-ecosystem>
+  <footer class="site-footer">
+    <div class="wrap footer-row">
+      <a class="footer-brand" href="https://wynter.ai" target="_blank" rel="noopener noreferrer">
+        <img src="https://wynter.ai/assets/logo-c846ad1b.png" alt="Wynter.ai" width="76" height="22" loading="lazy" decoding="async" />
+        <span>Created by Wynter Jones</span>
+      </a>
+      <nav class="footer-links" aria-label="Footer">
+        <a href="/vs-beads/">vs Beads</a>
+        <a href="/docs/">Docs</a>
+        <a href="/agents/">For Agents</a>
+        <a href="/llms.txt">llms.txt</a>
+        <a href="/terms/">Terms</a>
+        <a href="/privacy/">Privacy</a>
+      </nav>
+    </div>
+  </footer>
+  <script defer src="/assets/bleeds-977d5d7697.js"></script>
+</body>
+</html>

@@ -1,0 +1,120 @@
+namespace bleeds
+
+priv fn run_cli(raw_args: [str], mut g: GlobalOpts) needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } fails { BeadsError } {
+    // Pass 1: parse ONLY leading global flags before the subcommand token.
+    let cmd_idx: u64 = 0
+    while cmd_idx < raw_args.len() {
+        let tok = raw_args[cmd_idx]
+        if tok == "--" {
+            cmd_idx += 1
+            break
+        }
+        if tok == "-h" || tok == "--help" || tok == "help" {
+            write_line(help_text())?
+            return
+        }
+        if tok == "-V" || tok == "--version" || tok == "version" {
+            write_line("bleeds version $VERSION (bd 0.60.0 drop-in · blood + bsqlite)")?
+            return
+        }
+        if tok.starts_with("-") {
+            if consume_global_flag(raw_args, mut cmd_idx, tok, mut g)? {
+                cmd_idx += 1
+                continue
+            }
+            fail BeadsError.InvalidInput { message: "unknown global flag: $tok" }
+        }
+        break
+    }
+
+    if cmd_idx >= raw_args.len() {
+        write_line(help_text())?
+        return
+    }
+
+    let cmd = raw_args[cmd_idx].clone()
+    let sub: Vec<str> = []
+    let si = cmd_idx + 1
+    while si < raw_args.len() {
+        sub.push(raw_args[si].clone())
+        si += 1
+    }
+
+    if has_help_flag(sub.view_of()) {
+        write_line(help_text())?
+        return
+    }
+
+    let sub_view = sub.view_of()
+    if cmd == "prime" { cmd_prime(sub_view, mut g)?; return }
+    if cmd == "hooks" { cmd_hooks(sub_view, mut g)?; return }
+    if cmd == "dolt" { cmd_dolt(sub_view, g)?; return }
+    if cmd == "init" { cmd_init(sub_view, mut g)?; return }
+    if cmd == "where" { cmd_where(sub_view, mut g)?; return }
+    if cmd == "info" { cmd_info(sub_view, mut g)?; return }
+    if cmd == "doctor" { cmd_doctor(sub_view, mut g)?; return }
+    if cmd == "types" { cmd_types(sub_view, mut g)?; return }
+    if cmd == "stale" { cmd_stale(sub_view, mut g)?; return }
+    if cmd == "graph" { cmd_graph(sub_view, mut g)?; return }
+
+    if cmd == "list" { cmd_list(sub_view, mut g)?; return }
+    if cmd == "show" { cmd_show(sub_view, mut g)?; return }
+    if cmd == "status" || cmd == "stats" { cmd_status(sub_view, mut g)?; return }
+    if cmd == "ready" { cmd_ready(sub_view, mut g)?; return }
+    if cmd == "blocked" { cmd_blocked(sub_view, mut g)?; return }
+    if cmd == "children" { cmd_children(sub_view, mut g)?; return }
+    if cmd == "search" { cmd_search(sub_view, mut g)?; return }
+    if cmd == "count" { cmd_count(sub_view, mut g)?; return }
+
+    if cmd == "create" || cmd == "q" || cmd == "new" { cmd_create(cmd, sub_view, mut g)?; return }
+    if cmd == "claim" { cmd_claim(sub_view, mut g)?; return }
+    if cmd == "update" { cmd_update(sub_view, mut g)?; return }
+    if cmd == "close" { cmd_close(sub_view, mut g)?; return }
+    if cmd == "reopen" { cmd_reopen(sub_view, mut g)?; return }
+    if cmd == "delete" { cmd_delete(sub_view, mut g)?; return }
+    if cmd == "dep" { cmd_dep(sub_view, mut g)?; return }
+
+    if cmd == "label" { cmd_label(sub_view, mut g)?; return }
+    if cmd == "comments" { cmd_comments(sub_view, mut g)?; return }
+    if cmd == "remember" { cmd_remember(sub_view, mut g)?; return }
+    if cmd == "recall" { cmd_recall(sub_view, mut g)?; return }
+    if cmd == "memories" { cmd_memories(sub_view, mut g)?; return }
+    if cmd == "forget" { cmd_forget(sub_view, mut g)?; return }
+    if cmd == "kv" { cmd_kv(sub_view, mut g)?; return }
+    if cmd == "export" { cmd_export(sub_view, mut g)?; return }
+    if cmd == "backup" || cmd == "sync" { cmd_backup(cmd, sub_view, mut g)?; return }
+    if cmd == "import" { cmd_import(sub_view, mut g)?; return }
+
+    fail BeadsError.InvalidInput { message: "unknown command: $cmd (run `bleeds --help`)" }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let g = GlobalOpts {
+            explicit_db: "",
+            explicit_actor: "",
+            json_mode: false,
+            quiet_mode: false,
+            readonly: false,
+        }
+        try {
+            run_cli(args.view_of(), mut g)?
+            0
+        } catch {
+            e => {
+                let msg = format_error(e)
+                if g.json_mode || check_json_hint(args.view_of()) {
+                    let err_json = std.json.encode(ErrorOutput { error: msg.clone() })
+                    if (try std.sys.Stdio.write_out(std.bytes.of_str("$err_json\n").view_of())) is .Err(_) {
+                        // stdout broken; stderr line below still reports the error
+                    }
+                    std.sys.Stdio.eprintln("bleeds: $msg")
+                } else {
+                    std.sys.Stdio.eprintln("bleeds: $msg")
+                }
+                1
+            }
+        }
+    }
+}

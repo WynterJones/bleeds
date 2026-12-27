@@ -1,0 +1,26 @@
+{
+  "commands": {
+    "build": "blood build -o ./bleeds",
+    "lint": "blood lint",
+    "test": "blood test"
+  },
+  "lastGates": {
+    "date": "2026-12-27",
+    "commitSha": "59b525d",
+    "allPassed": true,
+    "anyTimedOut": false,
+    "timedOutGates": [],
+    "ranCount": 4,
+    "passedCount": 4,
+    "gates": {
+      "build": "passed",
+      "lint": "passed",
+      "security": "passed",
+      "test": "passed"
+    }
+  },
+  "name": "bleeds",
+  "packageManager": "blood",
+  "stack": "blood",
+  "version": "3.5.0-go"
+}

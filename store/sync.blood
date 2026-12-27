@@ -1,0 +1,622 @@
+namespace bleeds
+
+priv fn validate_json_line(raw: [u8], file_path: str, line_no: u64) fails { BeadsError } {
+    let vc = std.json.Cursor.new(raw)
+    vc.skip_value() catch {
+        std.json.Bad { .. } => fail BeadsError.InvalidInput { message: "malformed JSON in $file_path line $line_no" }
+    }
+    if !vc.at_end() {
+        fail BeadsError.InvalidInput { message: "trailing data after JSON object in $file_path line $line_no" }
+    }
+}
+
+priv fn cursor_opt_str_strict(c: std.json.Cursor, key: str, file_path: str, line_no: u64) -> str fails { BeadsError } {
+    let opt = c.opt_str(key) catch {
+        std.json.Bad { .. } => fail BeadsError.InvalidInput { message: "invalid string field '$key' in $file_path line $line_no" }
+    }
+    opt ?? ""
+}
+
+priv fn cursor_i64_strict(c: std.json.Cursor, key: str, fallback: i64, file_path: str, line_no: u64) -> i64 fails { BeadsError } {
+    let opt = c.opt_i64(key) catch {
+        std.json.Bad { .. } => fail BeadsError.InvalidInput { message: "invalid integer field '$key' in $file_path line $line_no" }
+    }
+    opt ?? fallback
+}
+
+priv fn read_optional_jsonl(path: str) -> str needs { std.sys.Fs } fails { BeadsError } {
+    if path.is_empty() {
+        return ""
+    }
+    let present = std.sys.Fs.exists(path) catch { e => fail map_io_err(e) }
+    if !present {
+        return ""
+    }
+    std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { .. } => fail BeadsError.Io { message: "failed to read $path" }
+        std.Malformed { .. } => fail BeadsError.InvalidInput { message: "invalid UTF-8 in $path" }
+    }
+}
+
+priv struct CommentRow {
+    priv author: str,
+    priv body: str,
+    priv created_at: str,
+}
+
+priv fn insert_comment_if_missing(mut db: bsqlite.Database, issue_id: str, row: CommentRow, fallback_ts: str) -> bool needs { std.sys.Fs } fails { BeadsError } {
+    let chk: Vec<bsqlite.OwnedVal> = [
+        bsqlite.OwnedVal.text(issue_id),
+        bsqlite.OwnedVal.text(row.author),
+        bsqlite.OwnedVal.text(row.body),
+        bsqlite.OwnedVal.text(if row.created_at.is_empty() { fallback_ts } else { row.created_at }),
+    ]
+    let rs = db.query_params("SELECT id FROM comments WHERE issue_id = ? AND author = ? AND body = ? AND created_at = ?", chk.view_of()) catch { e => fail map_db_err(e) }
+    if !rs.is_empty() {
+        return false
+    }
+    let _ = db.exec_params("INSERT INTO comments (issue_id, author, body, created_at) VALUES (?, ?, ?, ?)", chk.view_of()) catch { e => fail map_db_err(e) }
+    true
+}
+
+// Strict, lossless, single-transaction import into an already-open DB (shared by atomic bootstrap and `import`).
+pub fn import_into_open_db(mut db: bsqlite.Database, source_path: str, now: str) -> ImportReport needs { std.sys.Fs } fails { BeadsError } {
+    let is_file = source_path.ends_with(".jsonl")
+    let issues_file = if is_file { source_path.clone() } else { std.path.join(source_path, "issues.jsonl") }
+    let deps_file = if is_file { "" } else { std.path.join(source_path, "dependencies.jsonl") }
+    let labels_file = if is_file { "" } else { std.path.join(source_path, "labels.jsonl") }
+    let comments_file = if is_file { "" } else { std.path.join(source_path, "comments.jsonl") }
+    let memories_file = if is_file { "" } else { std.path.join(source_path, "memories.jsonl") }
+    let kv_file = if is_file { "" } else { std.path.join(source_path, "kv.jsonl") }
+
+    let issues_text = std.sys.Fs.read_text(issues_file) catch {
+        std.sys.IoError { .. } => fail BeadsError.Io { message: "failed to read $issues_file" }
+        std.Malformed { .. } => fail BeadsError.InvalidInput { message: "invalid UTF-8 in $issues_file" }
+    }
+    let deps_text = read_optional_jsonl(deps_file)?
+    let labels_text = read_optional_jsonl(labels_file)?
+    let comments_text = read_optional_jsonl(comments_file)?
+    let memories_text = read_optional_jsonl(memories_file)?
+    let kv_text = read_optional_jsonl(kv_file)?
+
+    let _ = db.exec("BEGIN IMMEDIATE") catch { e => fail map_db_err(e) }
+    let inner = try {
+        let issues_n: u64 = 0
+        let deps_n: u64 = 0
+        let labels_n: u64 = 0
+        let comments_n: u64 = 0
+        let memories_n: u64 = 0
+        let kv_n: u64 = 0
+
+        let line_no: u64 = 0
+        for line in issues_text.lines() {
+            line_no += 1
+            let trimmed = line.trim()
+            if trimmed.is_empty() { continue }
+            let raw = std.bytes.of_str(trimmed)
+            validate_json_line(raw.view_of(), issues_file, line_no)?
+            let cur = std.json.Cursor.new(raw.view_of())
+            let id = cursor_opt_str_strict(cur, "id", issues_file, line_no)?
+            let title = cursor_opt_str_strict(cur, "title", issues_file, line_no)?
+            if id.is_empty() || title.is_empty() {
+                fail BeadsError.InvalidInput { message: "missing id or title in $issues_file line $line_no" }
+            }
+            let desc = cursor_opt_str_strict(cur, "description", issues_file, line_no)?
+            let notes = cursor_opt_str_strict(cur, "notes", issues_file, line_no)?
+            let design = cursor_opt_str_strict(cur, "design", issues_file, line_no)?
+            let accept = cursor_opt_str_strict(cur, "acceptance_criteria", issues_file, line_no)?
+            let status_raw = cursor_opt_str_strict(cur, "status", issues_file, line_no)?
+            let status = if status_raw.is_empty() {
+                "open"
+            } else if is_valid_status(status_raw) {
+                status_raw
+            } else {
+                fail BeadsError.InvalidInput { message: "unsupported status '$status_raw' in $issues_file line $line_no" }
+            }
+            let prio = cursor_i64_strict(cur, "priority", 2, issues_file, line_no)?
+            if prio < 0 || prio > 4 {
+                fail BeadsError.InvalidInput { message: "priority out of range (0-4) in $issues_file line $line_no: $prio" }
+            }
+            let itype_raw = cursor_opt_str_strict(cur, "issue_type", issues_file, line_no)?
+            let itype = if itype_raw.is_empty() { "task" } else { itype_raw }
+            let assignee = cursor_opt_str_strict(cur, "assignee", issues_file, line_no)?
+            let owner = cursor_opt_str_strict(cur, "owner", issues_file, line_no)?
+            let created_by = cursor_opt_str_strict(cur, "created_by", issues_file, line_no)?
+            let defer_until = cursor_opt_str_strict(cur, "defer_until", issues_file, line_no)?
+            let created_at = cursor_opt_str_strict(cur, "created_at", issues_file, line_no)?
+            let updated_at = cursor_opt_str_strict(cur, "updated_at", issues_file, line_no)?
+            let closed_at = cursor_opt_str_strict(cur, "closed_at", issues_file, line_no)?
+            let close_reason = cursor_opt_str_strict(cur, "close_reason", issues_file, line_no)?
+            let parent_id_1 = cursor_opt_str_strict(cur, "parent_id", issues_file, line_no)?
+            let parent_id = if parent_id_1.is_empty() { cursor_opt_str_strict(cur, "parent", issues_file, line_no)? } else { parent_id_1 }
+
+            let vals: Vec<bsqlite.OwnedVal> = [
+                bsqlite.OwnedVal.text(id),
+                bsqlite.OwnedVal.text(title),
+                bsqlite.OwnedVal.text(desc),
+                bsqlite.OwnedVal.text(notes),
+                bsqlite.OwnedVal.text(design),
+                bsqlite.OwnedVal.text(accept),
+                bsqlite.OwnedVal.text(status),
+                bsqlite.OwnedVal.Int(prio),
+                bsqlite.OwnedVal.text(itype),
+                bsqlite.OwnedVal.text(assignee),
+                bsqlite.OwnedVal.text(owner),
+                bsqlite.OwnedVal.text(created_by),
+                bsqlite.OwnedVal.text(defer_until),
+                bsqlite.OwnedVal.text(if created_at.is_empty() { now } else { created_at }),
+                bsqlite.OwnedVal.text(if updated_at.is_empty() { if created_at.is_empty() { now } else { created_at } } else { updated_at }),
+                bsqlite.OwnedVal.text(closed_at),
+                bsqlite.OwnedVal.text(close_reason),
+                bsqlite.OwnedVal.text(parent_id),
+            ]
+            let _ = db.exec_params(
+                "INSERT OR REPLACE INTO issues ($ISSUE_SELECT_COLS) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                vals.view_of(),
+            ) catch { e => fail map_db_err(e) }
+            issues_n += 1
+
+            // Embedded `labels` (strict: reject non-string label elements)
+            let lbl_field = cur.opt_field("labels") catch {
+                std.json.Bad { .. } => fail BeadsError.InvalidInput { message: "invalid labels array in $issues_file line $line_no" }
+            }
+            if lbl_field is .Some(lc_v) {
+                let lc = lc_v
+                while true {
+                    let el = lc.next_elem() catch {
+                        std.json.Bad { .. } => fail BeadsError.InvalidInput { message: "malformed labels array in $issues_file line $line_no" }
+                    }
+                    match el {
+                        .Some(item) => {
+                            let lstr = item.as_str() catch {
+                                std.json.Bad { .. } => fail BeadsError.InvalidInput { message: "non-string label element in $issues_file line $line_no" }
+                            }
+                            if !lstr.is_empty() {
+                                let lp: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.text(id), bsqlite.OwnedVal.text(lstr)]
+                                let _ = db.exec_params("INSERT OR IGNORE INTO labels (issue_id, label) VALUES (?, ?)", lp.view_of()) catch { e => fail map_db_err(e) }
+                                labels_n += 1
+                            }
+                        }
+                        .None => break
+                    }
+                }
+            }
+
+            // Embedded `dependencies`
+            let dep_field = cur.opt_field("dependencies") catch {
+                std.json.Bad { .. } => fail BeadsError.InvalidInput { message: "invalid dependencies array in $issues_file line $line_no" }
+            }
+            if dep_field is .Some(dc_v) {
+                let dc = dc_v
+                while true {
+                    let el = dc.next_elem() catch {
+                        std.json.Bad { .. } => fail BeadsError.InvalidInput { message: "malformed dependencies array in $issues_file line $line_no" }
+                    }
+                    match el {
+                        .Some(item) => {
+                            let diid = cursor_opt_str_strict(item, "issue_id", issues_file, line_no)?
+                            let ddid = cursor_opt_str_strict(item, "depends_on_id", issues_file, line_no)?
+                            let dtp1 = cursor_opt_str_strict(item, "type", issues_file, line_no)?
+                            let dtp = if dtp1.is_empty() {
+                                let dtp2 = cursor_opt_str_strict(item, "dep_type", issues_file, line_no)?
+                                if dtp2.is_empty() {
+                                    let dtp3 = cursor_opt_str_strict(item, "dependency_type", issues_file, line_no)?
+                                    if dtp3.is_empty() { "blocks" } else { dtp3 }
+                                } else {
+                                    dtp2
+                                }
+                            } else {
+                                dtp1
+                            }
+                            let dcat = cursor_opt_str_strict(item, "created_at", issues_file, line_no)?
+                            let eff_iid_nonempty = !diid.is_empty() || !id.is_empty()
+                            let self_dep = if diid.is_empty() { id == ddid } else { diid == ddid }
+                            if eff_iid_nonempty && !ddid.is_empty() && !self_dep {
+                                let dp: Vec<bsqlite.OwnedVal> = [
+                                    bsqlite.OwnedVal.text(if diid.is_empty() { id } else { diid }),
+                                    bsqlite.OwnedVal.text(ddid),
+                                    bsqlite.OwnedVal.text(dtp),
+                                    bsqlite.OwnedVal.text(if dcat.is_empty() { now } else { dcat }),
+                                ]
+                                let _ = db.exec_params("INSERT OR IGNORE INTO deps (issue_id, depends_on_id, dep_type, created_at) VALUES (?, ?, ?, ?)", dp.view_of()) catch { e => fail map_db_err(e) }
+                                deps_n += 1
+                            }
+                        }
+                        .None => break
+                    }
+                }
+            }
+
+            // Embedded `comments` (ensures single-file export -> import never drops comment history!)
+            let cmt_field = cur.opt_field("comments") catch {
+                std.json.Bad { .. } => fail BeadsError.InvalidInput { message: "invalid comments array in $issues_file line $line_no" }
+            }
+            if cmt_field is .Some(cc_v) {
+                let cc = cc_v
+                while true {
+                    let el = cc.next_elem() catch {
+                        std.json.Bad { .. } => fail BeadsError.InvalidInput { message: "malformed comments array in $issues_file line $line_no" }
+                    }
+                    match el {
+                        .Some(item) => {
+                            let b1 = cursor_opt_str_strict(item, "body", issues_file, line_no)?
+                            let body = if b1.is_empty() { cursor_opt_str_strict(item, "text", issues_file, line_no)? } else { b1 }
+                            if !body.is_empty() {
+                                let author = cursor_opt_str_strict(item, "author", issues_file, line_no)?
+                                let cat = cursor_opt_str_strict(item, "created_at", issues_file, line_no)?
+                                if insert_comment_if_missing(mut db, id, CommentRow {
+                                    author: move author,
+                                    body: move body,
+                                    created_at: move cat,
+                                }, now)? {
+                                    comments_n += 1
+                                }
+                            }
+                        }
+                        .None => break
+                    }
+                }
+            }
+        }
+
+        let dep_line: u64 = 0
+        for line in deps_text.lines() {
+            dep_line += 1
+            let trimmed = line.trim()
+            if trimmed.is_empty() { continue }
+            let raw = std.bytes.of_str(trimmed)
+            validate_json_line(raw.view_of(), deps_file, dep_line)?
+            let cur = std.json.Cursor.new(raw.view_of())
+            let iid = cursor_opt_str_strict(cur, "issue_id", deps_file, dep_line)?
+            let did = cursor_opt_str_strict(cur, "depends_on_id", deps_file, dep_line)?
+            let dtype_raw = cursor_opt_str_strict(cur, "type", deps_file, dep_line)?
+            let dtype = if dtype_raw.is_empty() {
+                let alt = cursor_opt_str_strict(cur, "dep_type", deps_file, dep_line)?
+                if alt.is_empty() { "blocks" } else { alt }
+            } else {
+                dtype_raw
+            }
+            if iid.is_empty() || did.is_empty() {
+                fail BeadsError.InvalidInput { message: "missing issue_id or depends_on_id in $deps_file line $dep_line" }
+            }
+            if iid == did { continue }
+            let cat = cursor_opt_str_strict(cur, "created_at", deps_file, dep_line)?
+            let vals: Vec<bsqlite.OwnedVal> = [
+                bsqlite.OwnedVal.text(iid),
+                bsqlite.OwnedVal.text(did),
+                bsqlite.OwnedVal.text(dtype),
+                bsqlite.OwnedVal.text(if cat.is_empty() { now } else { cat }),
+            ]
+            let _ = db.exec_params(
+                "INSERT OR IGNORE INTO deps (issue_id, depends_on_id, dep_type, created_at) VALUES (?, ?, ?, ?)",
+                vals.view_of(),
+            ) catch { e => fail map_db_err(e) }
+            deps_n += 1
+        }
+
+        // Backfill parent_id on issues from `parent-child` dependencies so `list --json` always exposes `parent`!
+        let imported_deps = load_all_deps_in_db(mut db)?
+        if has_cycle(imported_deps.view_of()) {
+            fail BeadsError.CycleDetected { from_id: "import", to_id: "graph" }
+        }
+        for d in imported_deps {
+            if d.dep_type == "parent-child" {
+                let up: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.text(d.depends_on_id), bsqlite.OwnedVal.text(d.issue_id)]
+                let _ = db.exec_params("UPDATE issues SET parent_id = ? WHERE id = ? AND parent_id = ''", up.view_of()) catch { e => fail map_db_err(e) }
+            }
+        }
+
+        let lbl_line: u64 = 0
+        for line in labels_text.lines() {
+            lbl_line += 1
+            let trimmed = line.trim()
+            if trimmed.is_empty() { continue }
+            let raw = std.bytes.of_str(trimmed)
+            validate_json_line(raw.view_of(), labels_file, lbl_line)?
+            let cur = std.json.Cursor.new(raw.view_of())
+            let iid = cursor_opt_str_strict(cur, "issue_id", labels_file, lbl_line)?
+            let lbl = cursor_opt_str_strict(cur, "label", labels_file, lbl_line)?
+            if iid.is_empty() || lbl.is_empty() {
+                fail BeadsError.InvalidInput { message: "missing issue_id or label in $labels_file line $lbl_line" }
+            }
+            let vals: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.text(iid), bsqlite.OwnedVal.text(lbl)]
+            let _ = db.exec_params("INSERT OR IGNORE INTO labels (issue_id, label) VALUES (?, ?)", vals.view_of()) catch { e => fail map_db_err(e) }
+            labels_n += 1
+        }
+
+        let cmt_line: u64 = 0
+        for line in comments_text.lines() {
+            cmt_line += 1
+            let trimmed = line.trim()
+            if trimmed.is_empty() { continue }
+            let raw = std.bytes.of_str(trimmed)
+            validate_json_line(raw.view_of(), comments_file, cmt_line)?
+            let cur = std.json.Cursor.new(raw.view_of())
+            let iid = cursor_opt_str_strict(cur, "issue_id", comments_file, cmt_line)?
+            let body1 = cursor_opt_str_strict(cur, "body", comments_file, cmt_line)?
+            let body = if body1.is_empty() { cursor_opt_str_strict(cur, "text", comments_file, cmt_line)? } else { body1 }
+            if iid.is_empty() || body.is_empty() {
+                fail BeadsError.InvalidInput { message: "missing issue_id or body in $comments_file line $cmt_line" }
+            }
+            let author = cursor_opt_str_strict(cur, "author", comments_file, cmt_line)?
+            let cat = cursor_opt_str_strict(cur, "created_at", comments_file, cmt_line)?
+            if insert_comment_if_missing(mut db, iid, CommentRow {
+                author: move author,
+                body: move body,
+                created_at: move cat,
+            }, now)? {
+                comments_n += 1
+            }
+        }
+
+        let mem_line: u64 = 0
+        for line in memories_text.lines() {
+            mem_line += 1
+            let trimmed = line.trim()
+            if trimmed.is_empty() { continue }
+            let raw = std.bytes.of_str(trimmed)
+            validate_json_line(raw.view_of(), memories_file, mem_line)?
+            let cur = std.json.Cursor.new(raw.view_of())
+            let k = cursor_opt_str_strict(cur, "key", memories_file, mem_line)?
+            let v = cursor_opt_str_strict(cur, "value", memories_file, mem_line)?
+            if k.is_empty() || v.is_empty() {
+                fail BeadsError.InvalidInput { message: "missing key or value in $memories_file line $mem_line" }
+            }
+            let cat = cursor_opt_str_strict(cur, "created_at", memories_file, mem_line)?
+            let uat = cursor_opt_str_strict(cur, "updated_at", memories_file, mem_line)?
+            let vals: Vec<bsqlite.OwnedVal> = [
+                bsqlite.OwnedVal.text(k),
+                bsqlite.OwnedVal.text(v),
+                bsqlite.OwnedVal.text(if cat.is_empty() { now } else { cat }),
+                bsqlite.OwnedVal.text(if uat.is_empty() { now } else { uat }),
+            ]
+            let _ = db.exec_params("INSERT OR REPLACE INTO memories (key, value, created_at, updated_at) VALUES (?, ?, ?, ?)", vals.view_of()) catch { e => fail map_db_err(e) }
+            memories_n += 1
+        }
+
+        let kv_line: u64 = 0
+        for line in kv_text.lines() {
+            kv_line += 1
+            let trimmed = line.trim()
+            if trimmed.is_empty() { continue }
+            let raw = std.bytes.of_str(trimmed)
+            validate_json_line(raw.view_of(), kv_file, kv_line)?
+            let cur = std.json.Cursor.new(raw.view_of())
+            let k = cursor_opt_str_strict(cur, "key", kv_file, kv_line)?
+            let v = cursor_opt_str_strict(cur, "value", kv_file, kv_line)?
+            if k.is_empty() {
+                fail BeadsError.InvalidInput { message: "missing key in $kv_file line $kv_line" }
+            }
+            let uat = cursor_opt_str_strict(cur, "updated_at", kv_file, kv_line)?
+            let vals: Vec<bsqlite.OwnedVal> = [
+                bsqlite.OwnedVal.text(k),
+                bsqlite.OwnedVal.text(v),
+                bsqlite.OwnedVal.text(if uat.is_empty() { now } else { uat }),
+            ]
+            let _ = db.exec_params("INSERT OR REPLACE INTO kv (key, value, updated_at) VALUES (?, ?, ?)", vals.view_of()) catch { e => fail map_db_err(e) }
+            kv_n += 1
+        }
+
+        let _ = db.exec("COMMIT") catch { e => fail map_db_err(e) }
+        ImportReport {
+            issues_imported: issues_n,
+            deps_imported: deps_n,
+            labels_imported: labels_n,
+            comments_imported: comments_n,
+            memories_imported: memories_n,
+            kv_imported: kv_n,
+        }
+    } catch {
+        e => {
+            let _ = rollback_if_open(mut db)
+            fail e
+        }
+    }
+    inner
+}
+
+pub fn store_import_bd_backup(db_path: str, source_path: str) -> ImportReport needs { std.sys.Fs, std.sys.Clock } fails { BeadsError } {
+    let exists = std.sys.Fs.exists(db_path) catch { e => fail map_io_err(e) }
+    if !exists { fail BeadsError.NotInitialized }
+    let now = now_rfc3339()
+    let lock = lock_write(db_path)?
+    let out = try {
+        let db = open_existing_db(db_path)?
+        let res = try {
+            import_into_open_db(mut db, source_path, now)?
+        } catch {
+            e => {
+                db.close()
+                fail e
+            }
+        }
+        db.close()
+        res
+    } catch {
+        e => {
+            lock.release()
+            fail e
+        }
+    }
+    lock.release()
+    out
+}
+
+priv fn build_export_ndjson_in_db(mut db: bsqlite.Database, issues: [Issue], deps: [Dep]) -> str needs { std.sys.Fs } fails { BeadsError } {
+    let buf = std.bytes.Bytes.with_capacity(issues.len() * 420)
+    for it in issues {
+        let outgoing: Vec<Dep> = []
+        let incoming: Vec<Dep> = []
+        for d in deps {
+            if d.issue_id == it.id { outgoing.push(d.clone()) }
+            if d.depends_on_id == it.id { incoming.push(d.clone()) }
+        }
+        let labels = load_labels_for_issue_in_db(mut db, it.id)?
+        let comments = load_comments_for_issue_in_db(mut db, it.id)?
+        let detail = ShowDetail {
+            issue: it.clone(),
+            labels,
+            dependencies: outgoing,
+            dependents: incoming,
+            dep_issues: [],
+            dependent_issues: [],
+            comments,
+        }
+        buf.push_str(encode_export_line_json(detail))
+        buf.push_byte(10)
+    }
+    buf.to_str() ?? ""
+}
+
+pub fn store_export_ndjson(db_path: str, readonly: bool) -> str needs { std.sys.Fs, std.sys.Clock } fails { BeadsError } {
+    ensure_db_ready(db_path, readonly)?
+    let guard = lock_read_opt(db_path, readonly)?
+    let out = try {
+        let db = open_existing_ro(db_path)?
+        let res = try {
+            let deps = load_all_deps_in_db(mut db)?
+            let issues = load_all_issues_in_db(mut db, deps.view_of())?
+            build_export_ndjson_in_db(mut db, issues.view_of(), deps.view_of())?
+        } catch {
+            e => {
+                db.close()
+                fail e
+            }
+        }
+        db.close()
+        res
+    } catch {
+        e => {
+            guard.release()
+            fail e
+        }
+    }
+    guard.release()
+    out
+}
+
+// Single-lock consistent snapshot backup (never releases lock between tables, exports kv too, never clobbers Dolt's backup/).
+pub fn store_backup(db_path: str, out_dir: str, also_write_root_jsonl: bool) -> ImportReport needs { std.sys.Fs, std.sys.Clock } fails { BeadsError } {
+    ensure_db_ready(db_path, false)?
+    let lock = lock_write(db_path)?
+    let out = try {
+        let db = open_existing_db(db_path)?
+        let res = try {
+            let deps = load_all_deps_in_db(mut db)?
+            let issues = load_all_issues_in_db(mut db, deps.view_of())?
+            let ndjson = build_export_ndjson_in_db(mut db, issues.view_of(), deps.view_of())?
+            let lbl_rs = db.query("SELECT issue_id, label FROM labels ORDER BY issue_id, label") catch { e => fail map_db_err(e) }
+            let cmt_rs = db.query("SELECT id, issue_id, author, body, created_at FROM comments ORDER BY id ASC") catch { e => fail map_db_err(e) }
+            let mem_rs = db.query("SELECT key, value, created_at, updated_at FROM memories ORDER BY key ASC") catch { e => fail map_db_err(e) }
+            let kv_rs = db.query("SELECT key, value, updated_at FROM kv ORDER BY key ASC") catch { e => fail map_db_err(e) }
+
+            std.sys.Fs.make_dir_all(out_dir) catch { e => fail map_io_err(e) }
+            let beads_dir_gi = std.path.parent(db_path) catch { std.NotFound { .. } => "." }
+            if beads_dir_gi != "." {
+                ensure_beads_gitignore(beads_dir_gi)?
+            }
+
+            std.sys.Fs.write_atomic(std.path.join(out_dir, "issues.jsonl"), std.bytes.of_str(ndjson).view_of()) catch { e => fail map_io_err(e) }
+            if also_write_root_jsonl {
+                let beads_dir = std.path.parent(db_path) catch { std.NotFound { .. } => "." }
+                if beads_dir != "." {
+                    std.sys.Fs.write_atomic(std.path.join(beads_dir, "issues.jsonl"), std.bytes.of_str(ndjson).view_of()) catch { e => fail map_io_err(e) }
+                }
+            }
+
+            let dbuf = std.bytes.Bytes.with_capacity(deps.len() * 128)
+            for d in deps {
+                dbuf.push_str("{\"issue_id\":")
+                std.json.push_str_with(mut dbuf, d.issue_id, std.json.PutStrOptions {})
+                dbuf.push_str(",\"depends_on_id\":")
+                std.json.push_str_with(mut dbuf, d.depends_on_id, std.json.PutStrOptions {})
+                dbuf.push_str(",\"type\":")
+                std.json.push_str_with(mut dbuf, d.dep_type, std.json.PutStrOptions {})
+                dbuf.push_str(",\"created_at\":")
+                std.json.push_str_with(mut dbuf, d.created_at, std.json.PutStrOptions {})
+                dbuf.push_str("}\n")
+            }
+            std.sys.Fs.write_atomic(std.path.join(out_dir, "dependencies.jsonl"), dbuf.view_of()) catch { e => fail map_io_err(e) }
+
+            let lbuf = std.bytes.Bytes.with_capacity(lbl_rs.len() * 64)
+            let i: u64 = 0
+            while i < lbl_rs.len() {
+                lbuf.push_str("{\"issue_id\":")
+                std.json.push_str_with(mut lbuf, cell_str(lbl_rs, i, 0), std.json.PutStrOptions {})
+                lbuf.push_str(",\"label\":")
+                std.json.push_str_with(mut lbuf, cell_str(lbl_rs, i, 1), std.json.PutStrOptions {})
+                lbuf.push_str("}\n")
+                i += 1
+            }
+            std.sys.Fs.write_atomic(std.path.join(out_dir, "labels.jsonl"), lbuf.view_of()) catch { e => fail map_io_err(e) }
+
+            let cbuf = std.bytes.Bytes.with_capacity(cmt_rs.len() * 128)
+            let ci: u64 = 0
+            while ci < cmt_rs.len() {
+                let c = Comment {
+                    id: cell_i64(cmt_rs, ci, 0),
+                    issue_id: cell_str(cmt_rs, ci, 1),
+                    author: cell_str(cmt_rs, ci, 2),
+                    body: cell_str(cmt_rs, ci, 3),
+                    created_at: cell_str(cmt_rs, ci, 4),
+                }
+                cbuf.push_str(std.json.encode(c))
+                cbuf.push_byte(10)
+                ci += 1
+            }
+            std.sys.Fs.write_atomic(std.path.join(out_dir, "comments.jsonl"), cbuf.view_of()) catch { e => fail map_io_err(e) }
+
+            let mbuf = std.bytes.Bytes.with_capacity(mem_rs.len() * 128)
+            let mi: u64 = 0
+            while mi < mem_rs.len() {
+                let m = Memory {
+                    key: cell_str(mem_rs, mi, 0),
+                    value: cell_str(mem_rs, mi, 1),
+                    created_at: cell_str(mem_rs, mi, 2),
+                    updated_at: cell_str(mem_rs, mi, 3),
+                }
+                mbuf.push_str(std.json.encode(m))
+                mbuf.push_byte(10)
+                mi += 1
+            }
+            std.sys.Fs.write_atomic(std.path.join(out_dir, "memories.jsonl"), mbuf.view_of()) catch { e => fail map_io_err(e) }
+
+            let kbuf = std.bytes.Bytes.with_capacity(kv_rs.len() * 128)
+            let ki: u64 = 0
+            while ki < kv_rs.len() {
+                let kv = KvEntry {
+                    key: cell_str(kv_rs, ki, 0),
+                    value: cell_str(kv_rs, ki, 1),
+                    updated_at: cell_str(kv_rs, ki, 2),
+                }
+                kbuf.push_str(std.json.encode(kv))
+                kbuf.push_byte(10)
+                ki += 1
+            }
+            std.sys.Fs.write_atomic(std.path.join(out_dir, "kv.jsonl"), kbuf.view_of()) catch { e => fail map_io_err(e) }
+
+            ImportReport {
+                issues_imported: issues.len(),
+                deps_imported: deps.len(),
+                labels_imported: lbl_rs.len(),
+                comments_imported: cmt_rs.len(),
+                memories_imported: mem_rs.len(),
+                kv_imported: kv_rs.len(),
+            }
+        } catch {
+            e => {
+                db.close()
+                fail e
+            }
+        }
+        db.close()
+        res
+    } catch {
+        e => {
+            lock.release()
+            fail e
+        }
+    }
+    lock.release()
+    out
+}

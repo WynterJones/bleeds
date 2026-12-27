@@ -1,0 +1,455 @@
+namespace bleeds
+
+priv fn mk_issue(id: str, title: str, status: str, priority: i64, itype: str, desc: str) -> Issue {
+    Issue {
+        id: id.clone(),
+        title: title.clone(),
+        description: desc.clone(),
+        notes: "",
+        design: "",
+        acceptance_criteria: "",
+        status: status.clone(),
+        priority,
+        issue_type: itype.clone(),
+        assignee: "",
+        owner: "",
+        created_by: "",
+        defer_until: "",
+        created_at: "2026-12-26T00:00:00Z",
+        updated_at: "2026-12-26T00:00:00Z",
+        closed_at: "",
+        close_reason: "",
+        parent: "",
+        parent_id: "",
+        dependency_count: 0,
+        dependent_count: 0,
+        comment_count: 0,
+    }
+}
+
+priv fn mk_dep(issue_id: str, blocker_id: str, dep_type: str) -> Dep {
+    Dep {
+        issue_id: issue_id.clone(),
+        depends_on_id: blocker_id.clone(),
+        dep_type: dep_type.clone(),
+        created_at: "2026-12-26T00:00:00Z",
+    }
+}
+
+test "priority parser accepts 0-4 and P0-P4 and rejects invalid strings" {
+    assert parse_priority("0")? == 0
+    assert parse_priority("4")? == 4
+    assert parse_priority("P1")? == 1
+    assert parse_priority("p3")? == 3
+    assert (try parse_priority("5")).is_err()
+    assert (try parse_priority("high")).is_err()
+    assert (try parse_priority("-1")).is_err()
+}
+
+test "dag cycle detection, deferred/pinned statuses, and epic eligibility" {
+    let deps: Vec<Dep> = [
+        mk_dep("a", "b", "blocks"),
+        mk_dep("b", "c", "blocks"),
+        mk_dep("t1", "epic-1", "parent-child"),
+        mk_dep("t2", "epic-1", "parent-child"),
+    ]
+    assert !has_cycle(deps.view_of())
+    assert would_create_cycle(deps.view_of(), "a", "a")
+    assert would_create_cycle(deps.view_of(), "c", "a")
+    assert !would_create_cycle(deps.view_of(), "a", "c")
+
+    let issues: Vec<Issue> = [
+        mk_issue("epic-1", "Ship v1", "open", 1, "epic", ""),
+        mk_issue("t1", "Child 1", "closed", 1, "task", ""),
+        mk_issue("t2", "Child 2", "closed", 1, "task", ""),
+        mk_issue("a", "Blocked A", "open", 0, "task", ""),
+        mk_issue("b", "Blocked B", "open", 1, "task", ""),
+        mk_issue("c", "Root C", "open", 2, "task", ""),
+        mk_issue("d", "Deferred D", "deferred", 1, "task", ""),
+        mk_issue("p", "Pinned P", "pinned", 1, "task", ""),
+        mk_issue("h", "Hooked H", "hooked", 1, "task", ""),
+    ]
+    let ready = compute_ready_issues_at(issues.view_of(), deps.view_of(), "")
+    assert ready.len() == 2
+    assert ready[0].id == "epic-1"
+    assert ready[1].id == "c"
+
+    let summary = compute_summary_at(issues.view_of(), deps.view_of(), "")
+    assert summary.total_issues == 9
+    assert summary.ready_issues == 2
+    assert summary.blocked_issues == 2
+    assert summary.deferred_issues == 1
+    assert summary.pinned_issues == 1
+    assert summary.closed_issues == 2
+    assert summary.epics_eligible_for_closure == 1
+}
+
+test "work lanes preserve double-star globs and detect overlaps accurately" {
+    let meta = extract_lane_metadata("**Lane:** core\n**Paths:** src/**/foo, pkg/db/**")
+    assert meta.lane == "core"
+    assert meta.paths.len() == 2
+    assert meta.paths[0] == "src/**/foo"
+    assert meta.paths[1] == "pkg/db/**"
+    assert paths_overlap("src/**/foo", "src/a/foo")
+    assert !paths_overlap("src/ui/**", "src/db/**")
+    assert !paths_overlap("src/*.js", "src/*.ts")
+
+    let colliding: Vec<Issue> = [
+        mk_issue("a", "Glob edit", "open", 1, "task", "Lane: a\nPaths: src/**/foo"),
+        mk_issue("b", "Nested edit", "open", 1, "task", "Lane: b\nPaths: src/a/foo"),
+    ]
+    let rep = analyze_lanes(colliding.view_of())
+    assert rep.mode == "single_thread"
+    assert rep.overlaps.len() == 1
+}
+
+test "bsqlite full feature set, delete safety, empty-id guard, and MemFs determinism" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = "/repo/.beads/bleeds.db"
+        let init_rep = store_init(db, "bd_90swyn")?
+        assert init_rep.initialized && init_rep.created && init_rep.prefix == "bd_90swyn"
+
+        let epic = store_create(db, CreateParams {
+            explicit_id: "",
+            title: "Ship bleeds",
+            description: "Full drop-in replacement",
+            notes: "",
+            design: "",
+            acceptance_criteria: "All evals green",
+            issue_type: "epic",
+            priority: 1,
+            parent_id: "",
+            assignee: "",
+            owner: "dev@example.com",
+            created_by: "dev",
+            defer_until: "",
+            lane: "",
+            paths: [],
+            labels: ["core"],
+            initial_deps: [],
+        })?
+
+        // Empty ID must NEVER match even when only 1 issue exists!
+        assert (try store_claim(db, "", "agent-1")).is_err()
+        assert (try store_delete_many(db, [""], DeleteOpts { force: true, readonly: false })).is_err()
+
+        let c1 = store_create(db, CreateParams {
+            explicit_id: "",
+            title: "Write store",
+            description: "Storage engine",
+            notes: "Use bsqlite",
+            design: "",
+            acceptance_criteria: "",
+            issue_type: "task",
+            priority: 1,
+            parent_id: epic.id.clone(),
+            assignee: "",
+            owner: "",
+            created_by: "dev",
+            defer_until: "",
+            lane: "store",
+            paths: ["store/core.blood"],
+            labels: ["db"],
+            initial_deps: [],
+        })?
+        assert c1.id == "${epic.id}.1"
+
+        let c2 = store_create(db, CreateParams {
+            explicit_id: "",
+            title: "Write CLI",
+            description: "CLI drop-in",
+            notes: "",
+            design: "",
+            acceptance_criteria: "",
+            issue_type: "task",
+            priority: 2,
+            parent_id: epic.id.clone(),
+            assignee: "",
+            owner: "",
+            created_by: "dev",
+            defer_until: "",
+            lane: "cli",
+            paths: ["main.blood"],
+            labels: [],
+            initial_deps: [CreateDepSpec { dep_type: "blocks", target_id: c1.id.clone() }],
+        })?
+
+        // Delete without --force refuses when dependents exist (c2 depends on c1)
+        assert (try store_delete_many(db, [c1.id.clone()], DeleteOpts { force: false, readonly: false })).is_err()
+        // Delete without --force previews leaf c2 without deleting it (works under --readonly too)
+        let preview = store_delete_many(db, [c2.id.clone()], DeleteOpts { force: false, readonly: true })?
+        assert preview.dry_run && preview.deleted == 0 && preview.ids.len() == 1
+        assert store_status(db, false)?.total_issues == 3
+
+        // Cycle rejection + dep list includes dependency_type
+        assert (try store_dep_add(db, DepParams { issue_id: c1.id.clone(), blocker_id: c2.id.clone(), dep_type: "blocks" })).is_err()
+        let c2_deps = store_dep_list(db, c2.id, "down", true)?
+        assert c2_deps.len() == 2
+
+        // Removing nonexistent dep fails
+        assert (try store_dep_rm(db, c1.id, c2.id)).is_err()
+
+        // Comments, labels, memories, KV
+        let _ = store_comment_add(db, CommentAddParams { issue_id: c1.id.clone(), author: "dev", body: "Verified linear locks" })?
+        assert store_comments_list(db, c1.id, false)?.len() == 1
+        assert store_label_propagate(db, epic.id, "release")? == 2
+        let _ = store_remember(db, "locking", "Always hold Fs.Lock around bsqlite writes")?
+        assert store_recall(db, "locking", false)?.value == "Always hold Fs.Lock around bsqlite writes"
+        let _ = store_kv_set(db, "phase", "beta")?
+        assert store_kv_get(db, "phase", false)?.value == "beta"
+
+        // Update --claim + append-notes + conflict rejection
+        let upd = store_update_many(db, [c1.id.clone()], UpdateParams {
+            claim_actor: .Some("agent-1"),
+            status: .None,
+            issue_type: .None,
+            priority: .None,
+            assignee: .None,
+            title: .None,
+            description: .None,
+            notes: .None,
+            append_notes: .Some("Second note"),
+            design: .None,
+            acceptance_criteria: .None,
+            parent_id: .None,
+            defer_until: .None,
+            set_labels: .None,
+            add_labels: [],
+            remove_labels: [],
+        })?
+        assert upd[0].status == "in_progress" && upd[0].notes.contains("Second note")
+        assert (try store_claim(db, c1.id, "agent-2")).is_err()
+
+        // Close, reopen, force delete
+        let closed = store_close_many(db, [c1.id.clone()], "Done")?
+        assert closed[0].status == "closed"
+        let reopened = store_reopen_many(db, [c1.id.clone()])?
+        assert reopened[0].status == "open"
+        let del = store_delete_many(db, [c2.id.clone()], DeleteOpts { force: true, readonly: false })?
+        assert !del.dry_run && del.deleted == 1
+        assert store_doctor(db, false)?.ok
+    }
+}
+
+priv fn run_bootstrap_and_roundtrip(root: str) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, BeadsError } {
+    let beads_dir = std.path.join(root, ".beads")
+    let backup_dir = std.path.join(beads_dir, "backup")
+    std.sys.Fs.make_dir_all(backup_dir)?
+
+    // First verify bare metadata without JSONL does NOT silently create an empty DB
+    let meta_only_dir = std.path.join(root, "meta_only/.beads")
+    std.sys.Fs.make_dir_all(meta_only_dir)?
+    std.sys.Fs.write_atomic(std.path.join(meta_only_dir, "metadata.json"), std.bytes.of_str("{\"backend\":\"dolt\"}").view_of())?
+    let meta_only_db = std.path.join(meta_only_dir, "bleeds.db")
+    assert (try store_status(meta_only_db, false)).is_err()
+    assert !(std.sys.Fs.exists(meta_only_db)?)
+
+    let issues_jsonl = """
+{"id":"sf-e0","title":"Parent Epic","description":"","status":"open","priority":1,"issue_type":"epic","owner":"dev@example.com","created_by":"Alex Dev","acceptance_criteria":"All done","created_at":"2026-11-26T09:00:00Z","updated_at":"2026-11-26T09:00:00Z"}
+{"id":"sf-a1","title":"Root task","description":"Lane: core\\nPaths: src/**/core","status":"open","priority":1,"issue_type":"task","assignee":null,"owner":"dev@example.com","created_at":"2026-11-26T10:00:00Z","updated_at":"2026-11-26T10:00:00Z","closed_at":null,"close_reason":""}
+{"id":"sf-b2","title":"Deferred task","description":"","status":"deferred","priority":2,"issue_type":"feature","defer_until":"2027-01-01T00:00:00Z","created_at":"2026-11-26T11:00:00Z","updated_at":"2026-11-26T11:00:00Z"}
+"""
+    let deps_jsonl = """
+{"issue_id":"sf-a1","depends_on_id":"sf-e0","type":"parent-child","created_at":"2026-11-26T10:01:00Z"}
+"""
+    let labels_jsonl = """
+{"issue_id":"sf-a1","label":"backend"}
+"""
+    let cfg_jsonl = """
+{"key":"issue_prefix","value":"sf"}
+"""
+
+    std.sys.Fs.write_atomic(std.path.join(backup_dir, "issues.jsonl"), std.bytes.of_str(issues_jsonl).view_of())?
+    std.sys.Fs.write_atomic(std.path.join(backup_dir, "dependencies.jsonl"), std.bytes.of_str(deps_jsonl).view_of())?
+    std.sys.Fs.write_atomic(std.path.join(backup_dir, "labels.jsonl"), std.bytes.of_str(labels_jsonl).view_of())?
+    std.sys.Fs.write_atomic(std.path.join(backup_dir, "config.jsonl"), std.bytes.of_str(cfg_jsonl).view_of())?
+
+    let db = std.path.join(beads_dir, "bleeds.db")
+
+    // Verify --readonly refuses to auto-create bleeds.db on disk!
+    assert (try store_status(db, true)).is_err()
+    assert !(std.sys.Fs.exists(db)?)
+
+    // Writable call atomically bootstraps via temp DB + rename
+    let st = store_status(db, false)?
+    assert st.total_issues == 3
+    assert st.ready_issues == 2
+    assert st.deferred_issues == 1
+
+    // Verify parent_id was backfilled from parent-child dep AND owner/acceptance_criteria preserved!
+    let a1_details = store_show_many(db, ["a1"], true)?
+    assert a1_details[0].issue.id == "sf-a1"
+    assert a1_details[0].issue.parent_id == "sf-e0"
+    assert a1_details[0].issue.owner == "dev@example.com"
+
+    // Add comment + KV, then test backup & full lossless round-trip (incl. single-file export -> import comments!)
+    let _ = store_comment_add(db, CommentAddParams { issue_id: "sf-a1", author: "dev", body: "Preserve me" })?
+    let _ = store_kv_set(db, "k1", "v1")?
+
+    let bdir = std.path.join(beads_dir, "bleeds-backup")
+    let brep = store_backup(db, bdir, false)?
+    assert brep.issues_imported == 3 && brep.comments_imported == 1 && brep.kv_imported == 1
+
+    // Single-file NDJSON round-trip must preserve comments, owner, deferred status, labels, deps!
+    let ndjson = store_export_ndjson(db, true)?
+    let fresh_db = std.path.join(root, "fresh.db")
+    let exp_file = std.path.join(root, "export.jsonl")
+    std.sys.Fs.write_atomic(exp_file, std.bytes.of_str(ndjson).view_of())?
+    let _ = store_init(fresh_db, "sf")?
+    let imp = store_import_bd_backup(fresh_db, exp_file)?
+    assert imp.issues_imported == 3 && imp.comments_imported == 1 && imp.labels_imported == 1
+    assert store_comments_list(fresh_db, "sf-a1", true)?.len() == 1
+    assert store_status(fresh_db, true)?.deferred_issues == 1
+
+    // Backup dir restore must preserve KV too!
+    let kv_db = std.path.join(root, "kv_restore.db")
+    let _ = store_init(kv_db, "sf")?
+    let imp2 = store_import_bd_backup(kv_db, bdir)?
+    assert imp2.kv_imported == 1
+    assert store_kv_get(kv_db, "k1", true)?.value == "v1"
+
+    // Verify store_stale & store_graph on bootstrapped issues
+    let stale_all = store_stale(db, 0, "", 0, true)?
+    assert stale_all.len() == 3
+    let stale_old = store_stale(db, 3650, "", 0, true)?
+    assert stale_old.is_empty()
+    let sub_graph = store_graph(db, "sf-e0", true)?
+    assert sub_graph.nodes.len() == 2 && sub_graph.edges.len() == 1
+    let full_graph = store_graph(db, "", true)?
+    assert full_graph.nodes.len() == 3
+
+    // Verify trailing garbage & wrong field types in JSONL fail & roll back cleanly!
+    let trail_dir = std.path.join(root, "trail_repo/.beads")
+    std.sys.Fs.make_dir_all(trail_dir)?
+    std.sys.Fs.write_atomic(std.path.join(trail_dir, "issues.jsonl"), std.bytes.of_str("{\"id\":\"t-1\",\"title\":\"Ok\"}garbage\n").view_of())?
+    let trail_db = std.path.join(trail_dir, "bleeds.db")
+    assert (try store_status(trail_db, false)).is_err()
+    assert !(std.sys.Fs.exists(trail_db)?)
+
+    let badtype_dir = std.path.join(root, "badtype_repo/.beads")
+    std.sys.Fs.make_dir_all(badtype_dir)?
+    std.sys.Fs.write_atomic(std.path.join(badtype_dir, "issues.jsonl"), std.bytes.of_str("{\"id\":\"t-1\",\"title\":\"Bad prio\",\"priority\":\"high\"}\n").view_of())?
+    let badtype_db = std.path.join(badtype_dir, "bleeds.db")
+    assert (try store_status(badtype_db, false)).is_err()
+    assert !(std.sys.Fs.exists(badtype_db)?)
+
+    // Malformed JSONL line must FAIL bootstrap cleanly without leaving an empty DB behind!
+    let bad_dir = std.path.join(root, "bad_repo/.beads")
+    std.sys.Fs.make_dir_all(bad_dir)?
+    std.sys.Fs.write_atomic(std.path.join(bad_dir, "issues.jsonl"), std.bytes.of_str("{broken json\n").view_of())?
+    let bad_db = std.path.join(bad_dir, "bleeds.db")
+    assert (try store_status(bad_db, false)).is_err()
+    assert !(std.sys.Fs.exists(bad_db)?)
+}
+
+test "atomic bootstrap, readonly guard, lossless export/backup, and bad-JSONL rollback on TempDir" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("bleeds-test-")?
+        let root = tmp.path().clone()
+        let err_msg = try {
+            run_bootstrap_and_roundtrip(root)?
+            ""
+        } catch {
+            std.sys.IoError { .. } => "io error"
+            e => format_error(e)
+        }
+        tmp.close()?
+        assert err_msg == ""
+    }
+}
+
+// ============================================================================
+// Built-in Blood Tape Coverage-Guided Property / Fuzz Tests
+// ============================================================================
+
+test "fuzz: DAG acyclicity, ready/blocked disjointness, and summary invariants"(seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let n = t.pick(8) + 2
+    let issues: Vec<Issue> = []
+    let i: u64 = 0
+    while i < n {
+        let st_pick = t.pick(6)
+        let st = if st_pick == 0 {
+            "open"
+        } else if st_pick == 1 {
+            "in_progress"
+        } else if st_pick == 2 {
+            "blocked"
+        } else if st_pick == 3 {
+            "deferred"
+        } else if st_pick == 4 {
+            "pinned"
+        } else {
+            "closed"
+        }
+        let prio = t.pick(5).to_i64()
+        issues.push(mk_issue("n-$i", "Task $i", st, prio, "task", ""))
+        i += 1
+    }
+
+    let deps: Vec<Dep> = []
+    let steps = t.pick(18) + 1
+    let step: u64 = 0
+    while step < steps {
+        let a = t.pick(n)
+        let b = t.pick(n)
+        let aid = "n-$a"
+        let bid = "n-$b"
+        if !would_create_cycle(deps.view_of(), aid, bid) {
+            deps.push(mk_dep(aid, bid, "blocks"))
+        }
+        step += 1
+    }
+
+    assert !has_cycle(deps.view_of())
+
+    let ready = compute_ready_issues_at(issues.view_of(), deps.view_of(), "")
+    let blocked = compute_blocked_issues(issues.view_of(), deps.view_of())
+    let ready_ids: Set<str> = Set.new()
+    for r in ready {
+        assert r.status == "open"
+        ready_ids.insert(r.id.clone())
+    }
+    for b in blocked {
+        assert !is_closed_status(b.status)
+        assert !ready_ids.contains(b.id)
+    }
+
+    let summary = compute_summary_at(issues.view_of(), deps.view_of(), "")
+    assert summary.total_issues == issues.len()
+    assert summary.ready_issues == ready.len()
+    assert summary.ready_issues <= summary.open_issues
+}
+
+priv fn gen_lane_path(mut t: std.Tape) -> str {
+    let segs: Vec<str> = ["src", "core", "ui", "db", "tests", "pkg", "api", "cmd"]
+    let files: Vec<str> = ["main.blood", "index.ts", "app.js", "*.ts", "*.js", "*", "**"]
+    let depth = t.pick(3)
+    if depth == 0 {
+        let p = t.pick(3)
+        if p == 0 { return "." }
+        if p == 1 { return "*" }
+        return "**"
+    }
+    let parts: Vec<str> = []
+    let k: u64 = 0
+    while k < depth {
+        let idx = t.pick(segs.len())
+        parts.push(segs[idx].clone())
+        k += 1
+    }
+    if t.pick(2) == 1 {
+        let fidx = t.pick(files.len())
+        parts.push(files[fidx].clone())
+    }
+    std.text.join(parts, "/")
+}
+
+test "fuzz: lane paths_overlap is reflexive and symmetric"(seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let a = gen_lane_path(mut t)
+    let b = gen_lane_path(mut t)
+    assert paths_overlap(a, a)
+    assert paths_overlap(b, b)
+    assert paths_overlap(a, b) == paths_overlap(b, a)
+}

@@ -1,0 +1,464 @@
+namespace bleeds
+
+priv fn cmd_create(cmd: str, sub: [str], mut g: GlobalOpts) needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } fails { BeadsError } {
+    let quick = cmd == "q"
+    let explicit_id = ""
+    let title = ""
+    let desc = ""
+    let notes = ""
+    let design = ""
+    let accept = ""
+    let itype = "task"
+    let prio: i64 = 2
+    let parent_id = ""
+    let assignee = ""
+    let defer_until = ""
+    let lane = ""
+    let paths: Vec<str> = []
+    let labels: Vec<str> = []
+    let initial_deps: Vec<CreateDepSpec> = []
+    let silent = quick
+    let passthrough = false
+
+    let j: u64 = 0
+    while j < sub.len() {
+        let tok = sub[j]
+        if !passthrough && tok == "--" {
+            passthrough = true
+            j += 1
+            continue
+        }
+        if !passthrough && tok.starts_with("-") {
+            let (flag, inline_val) = split_long_flag(tok)
+            if flag == "--title" {
+                title = take_flag_val(sub, mut j, flag, inline_val)?
+            } else if flag == "--id" {
+                explicit_id = take_flag_val(sub, mut j, flag, inline_val)?
+            } else if flag == "-t" || flag == "--type" {
+                itype = take_flag_val(sub, mut j, flag, inline_val)?
+            } else if flag == "-p" || flag == "--priority" {
+                let pv = take_flag_val(sub, mut j, flag, inline_val)?
+                prio = parse_priority(pv)?
+            } else if flag == "-d" || flag == "--description" {
+                desc = take_flag_val(sub, mut j, flag, inline_val)?
+            } else if flag == "--body-file" {
+                let bf = take_flag_val(sub, mut j, flag, inline_val)?
+                desc = read_body_file(bf)?
+            } else if flag == "--stdin" {
+                desc = read_stdin_text()?
+            } else if flag == "--notes" {
+                notes = take_flag_val(sub, mut j, flag, inline_val)?
+            } else if flag == "--design" {
+                design = take_flag_val(sub, mut j, flag, inline_val)?
+            } else if flag == "--acceptance" || flag == "--acceptance-criteria" {
+                accept = take_flag_val(sub, mut j, flag, inline_val)?
+            } else if flag == "--defer" || flag == "--defer-until" {
+                defer_until = take_flag_val(sub, mut j, flag, inline_val)?
+            } else if flag == "--parent" {
+                parent_id = take_flag_val(sub, mut j, flag, inline_val)?
+            } else if flag == "--assignee" || flag == "-a" {
+                assignee = take_flag_val(sub, mut j, flag, inline_val)?
+            } else if flag == "--lane" {
+                lane = take_flag_val(sub, mut j, flag, inline_val)?
+            } else if flag == "--paths" {
+                let raw_p = take_flag_val(sub, mut j, flag, inline_val)?
+                for p in split_csv(raw_p) { paths.push(p.clone()) }
+            } else if flag == "--labels" || flag == "--label" || flag == "-l" {
+                let raw_l = take_flag_val(sub, mut j, flag, inline_val)?
+                for l in split_csv(raw_l) { labels.push(l.clone()) }
+            } else if flag == "--deps" {
+                let raw_d = take_flag_val(sub, mut j, flag, inline_val)?
+                for spec in parse_dep_specs(raw_d)? { initial_deps.push(spec.clone()) }
+            } else if flag == "--estimate" || flag == "-e" {
+                let _ = take_flag_val(sub, mut j, flag, inline_val)?
+            } else if flag == "--silent" {
+                silent = eval_bool_flag(inline_val, flag)?
+            } else if flag == "--force" {
+                let _ = eval_bool_flag(inline_val, flag)?
+            } else if consume_global_flag(sub, mut j, tok, mut g)? {
+                // handled
+            } else {
+                fail BeadsError.InvalidInput { message: "unknown flag for $cmd: $tok" }
+            }
+        } else if title.is_empty() {
+            title = tok.clone()
+        } else {
+            title.push(" ")
+            title.push(tok)
+        }
+        j += 1
+    }
+    require_writable(g, cmd)?
+    let db_path = resolve_db_path(g.explicit_db)
+    let actor = default_actor(g.explicit_actor)
+    let issue = store_create(db_path, CreateParams {
+        explicit_id,
+        title,
+        description: desc,
+        notes,
+        design,
+        acceptance_criteria: accept,
+        issue_type: itype,
+        priority: prio,
+        parent_id,
+        assignee,
+        owner: "",
+        created_by: actor,
+        defer_until,
+        lane,
+        paths,
+        labels,
+        initial_deps,
+    })?
+    if g.json_mode {
+        write_json_pretty(issue)?
+    } else if silent || g.quiet_mode {
+        write_line(issue.id)?
+    } else {
+        write_line("Created ${format_issue_line(issue)}")?
+    }
+}
+
+priv fn cmd_claim(sub: [str], mut g: GlobalOpts) needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } fails { BeadsError } {
+    let id = ""
+    let claim_actor_opt: Option<str> = .None
+    let j: u64 = 0
+    while j < sub.len() {
+        let tok = sub[j]
+        let (flag, inline_val) = split_long_flag(tok)
+        if flag == "--assignee" || flag == "-a" {
+            claim_actor_opt = .Some(take_flag_val(sub, mut j, flag, inline_val)?)
+        } else if tok.starts_with("-") {
+            if !consume_global_flag(sub, mut j, tok, mut g)? {
+                fail BeadsError.InvalidInput { message: "unknown flag for claim: $tok" }
+            }
+        } else if id.is_empty() {
+            id = tok.clone()
+        } else {
+            fail BeadsError.InvalidInput { message: "unexpected argument for claim: $tok" }
+        }
+        j += 1
+    }
+    require_writable(g, "claim")?
+    let claim_actor = claim_actor_opt ?? default_actor(g.explicit_actor)
+    let db_path = resolve_db_path(g.explicit_db)
+    let issue = store_claim(db_path, id, claim_actor)?
+    if g.json_mode {
+        write_json_pretty(issue)?
+    } else if !g.quiet_mode {
+        write_line("Claimed ${format_issue_line(issue)}")?
+    }
+}
+
+priv fn cmd_update(sub: [str], mut g: GlobalOpts) needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } fails { BeadsError } {
+    let ids: Vec<str> = []
+    let claim_flag = false
+    let status: Option<str> = .None
+    let itype: Option<str> = .None
+    let priority: Option<i64> = .None
+    let assignee: Option<str> = .None
+    let title: Option<str> = .None
+    let description: Option<str> = .None
+    let notes: Option<str> = .None
+    let append_notes: Option<str> = .None
+    let design: Option<str> = .None
+    let accept: Option<str> = .None
+    let parent_id: Option<str> = .None
+    let defer_until: Option<str> = .None
+    let set_labels: Option<Vec<str>> = .None
+    let add_labels: Vec<str> = []
+    let remove_labels: Vec<str> = []
+
+    let j: u64 = 0
+    while j < sub.len() {
+        let tok = sub[j]
+        if tok.starts_with("-") {
+            let (flag, inline_val) = split_long_flag(tok)
+            if flag == "--claim" {
+                claim_flag = eval_bool_flag(inline_val, flag)?
+            } else if flag == "--status" || flag == "-s" {
+                status = .Some(take_flag_val(sub, mut j, flag, inline_val)?)
+            } else if flag == "--type" || flag == "-t" {
+                itype = .Some(take_flag_val(sub, mut j, flag, inline_val)?)
+            } else if flag == "--priority" || flag == "-p" {
+                let pv = take_flag_val(sub, mut j, flag, inline_val)?
+                priority = .Some(parse_priority(pv)?)
+            } else if flag == "--assignee" || flag == "-a" {
+                assignee = .Some(take_flag_val(sub, mut j, flag, inline_val)?)
+            } else if flag == "--title" {
+                title = .Some(take_flag_val(sub, mut j, flag, inline_val)?)
+            } else if flag == "--description" || flag == "-d" {
+                description = .Some(take_flag_val(sub, mut j, flag, inline_val)?)
+            } else if flag == "--body-file" {
+                let bf = take_flag_val(sub, mut j, flag, inline_val)?
+                description = .Some(read_body_file(bf)?)
+            } else if flag == "--stdin" {
+                description = .Some(read_stdin_text()?)
+            } else if flag == "--notes" {
+                notes = .Some(take_flag_val(sub, mut j, flag, inline_val)?)
+            } else if flag == "--append-notes" {
+                append_notes = .Some(take_flag_val(sub, mut j, flag, inline_val)?)
+            } else if flag == "--design" {
+                design = .Some(take_flag_val(sub, mut j, flag, inline_val)?)
+            } else if flag == "--acceptance" || flag == "--acceptance-criteria" {
+                accept = .Some(take_flag_val(sub, mut j, flag, inline_val)?)
+            } else if flag == "--parent" {
+                parent_id = .Some(take_flag_val(sub, mut j, flag, inline_val)?)
+            } else if flag == "--defer" || flag == "--defer-until" {
+                defer_until = .Some(take_flag_val(sub, mut j, flag, inline_val)?)
+            } else if flag == "--set-labels" {
+                let raw_l = take_flag_val(sub, mut j, flag, inline_val)?
+                set_labels = .Some(split_csv(raw_l))
+            } else if flag == "--add-label" {
+                let raw_al = take_flag_val(sub, mut j, flag, inline_val)?
+                for l in split_csv(raw_al) { add_labels.push(l.clone()) }
+            } else if flag == "--remove-label" {
+                let raw_rl = take_flag_val(sub, mut j, flag, inline_val)?
+                for l in split_csv(raw_rl) { remove_labels.push(l.clone()) }
+            } else if consume_global_flag(sub, mut j, tok, mut g)? {
+                // handled
+            } else {
+                fail BeadsError.InvalidInput { message: "unknown flag for update: $tok" }
+            }
+        } else {
+            ids.push(tok.clone())
+        }
+        j += 1
+    }
+    require_writable(g, "update")?
+    let actor = default_actor(g.explicit_actor)
+    let claim_actor: Option<str> = if claim_flag { .Some(actor) } else { .None }
+    let db_path = resolve_db_path(g.explicit_db)
+    let updated = store_update_many(db_path, ids.view_of(), UpdateParams {
+        claim_actor,
+        status,
+        issue_type: itype,
+        priority,
+        assignee,
+        title,
+        description,
+        notes,
+        append_notes,
+        design,
+        acceptance_criteria: accept,
+        parent_id,
+        defer_until,
+        set_labels,
+        add_labels,
+        remove_labels,
+    })?
+    if g.json_mode {
+        if updated.len() == 1 {
+            write_json_pretty(updated[0])?
+        } else {
+            write_json_pretty(updated)?
+        }
+    } else if !g.quiet_mode {
+        for it in updated { write_line("Updated ${format_issue_line(it)}")? }
+    }
+}
+
+priv fn cmd_close(sub: [str], mut g: GlobalOpts) needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } fails { BeadsError } {
+    let ids: Vec<str> = []
+    let reason = "Closed"
+    let j: u64 = 0
+    while j < sub.len() {
+        let tok = sub[j]
+        if tok.starts_with("-") {
+            let (flag, inline_val) = split_long_flag(tok)
+            if flag == "--reason" || flag == "-r" {
+                reason = take_flag_val(sub, mut j, flag, inline_val)?
+            } else if flag == "--session" {
+                let _ = take_flag_val(sub, mut j, flag, inline_val)?
+            } else if flag == "--force" || flag == "-f" || flag == "--suggest-next" {
+                // compatibility flags
+            } else if consume_global_flag(sub, mut j, tok, mut g)? {
+                // handled
+            } else {
+                fail BeadsError.InvalidInput { message: "unknown flag for close: $tok" }
+            }
+        } else {
+            ids.push(tok.clone())
+        }
+        j += 1
+    }
+    require_writable(g, "close")?
+    let db_path = resolve_db_path(g.explicit_db)
+    let closed = store_close_many(db_path, ids.view_of(), reason)?
+    if g.json_mode {
+        if closed.len() == 1 {
+            write_json_pretty(closed[0])?
+        } else {
+            write_json_pretty(closed)?
+        }
+    } else if !g.quiet_mode {
+        for it in closed { write_line("Closed ${format_issue_line(it)}")? }
+    }
+}
+
+priv fn cmd_reopen(sub: [str], mut g: GlobalOpts) needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } fails { BeadsError } {
+    let ids: Vec<str> = []
+    let j: u64 = 0
+    while j < sub.len() {
+        let tok = sub[j]
+        if tok.starts_with("-") {
+            let (flag, inline_val) = split_long_flag(tok)
+            if flag == "--reason" || flag == "-r" {
+                let _ = take_flag_val(sub, mut j, flag, inline_val)?
+            } else if !consume_global_flag(sub, mut j, tok, mut g)? {
+                fail BeadsError.InvalidInput { message: "unknown flag for reopen: $tok" }
+            }
+        } else {
+            ids.push(tok.clone())
+        }
+        j += 1
+    }
+    require_writable(g, "reopen")?
+    let db_path = resolve_db_path(g.explicit_db)
+    let reopened = store_reopen_many(db_path, ids.view_of())?
+    if g.json_mode {
+        if reopened.len() == 1 {
+            write_json_pretty(reopened[0])?
+        } else {
+            write_json_pretty(reopened)?
+        }
+    } else if !g.quiet_mode {
+        for it in reopened { write_line("Reopened ${format_issue_line(it)}")? }
+    }
+}
+
+priv fn cmd_delete(sub: [str], mut g: GlobalOpts) needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } fails { BeadsError } {
+    let ids: Vec<str> = []
+    let force = false
+    let j: u64 = 0
+    while j < sub.len() {
+        let tok = sub[j]
+        if tok.starts_with("-") {
+            let (flag, inline_val) = split_long_flag(tok)
+            if flag == "--force" || flag == "-f" {
+                force = eval_bool_flag(inline_val, flag)?
+            } else if consume_global_flag(sub, mut j, tok, mut g)? {
+                // handled
+            } else {
+                fail BeadsError.InvalidInput { message: "unknown flag for delete: $tok" }
+            }
+        } else {
+            ids.push(tok.clone())
+        }
+        j += 1
+    }
+    if force {
+        require_writable(g, "delete")?
+    }
+    let db_path = resolve_db_path(g.explicit_db)
+    let rep = store_delete_many(db_path, ids.view_of(), DeleteOpts { force, readonly: g.readonly })?
+    if g.json_mode {
+        write_json_pretty(rep)?
+    } else if !g.quiet_mode {
+        if rep.dry_run {
+            write_line("Dry run — would delete ${rep.ids.len()} issue(s): ${std.text.join(rep.ids, ", ")}. Pass --force to delete.")?
+        } else {
+            write_line("Deleted ${rep.deleted} issue(s).")?
+        }
+    }
+}
+
+priv fn cmd_dep(sub: [str], mut g: GlobalOpts) needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } fails { BeadsError } {
+    if sub.is_empty() {
+        fail BeadsError.InvalidInput { message: "usage: bleeds dep add|remove|list|tree ..." }
+    }
+    let op = sub[0].clone()
+    let pos: Vec<str> = []
+    let dtype = "blocks"
+    let blocked_by = ""
+    let direction = "down"
+    let j: u64 = 1
+    while j < sub.len() {
+        let tok = sub[j]
+        if tok.starts_with("-") {
+            let (flag, inline_val) = split_long_flag(tok)
+            if flag == "--type" || flag == "-t" {
+                dtype = take_flag_val(sub, mut j, flag, inline_val)?
+            } else if flag == "--blocked-by" {
+                blocked_by = take_flag_val(sub, mut j, flag, inline_val)?
+            } else if flag == "--direction" {
+                direction = take_flag_val(sub, mut j, flag, inline_val)?
+            } else if consume_global_flag(sub, mut j, tok, mut g)? {
+                // handled
+            } else {
+                fail BeadsError.InvalidInput { message: "unknown flag for dep $op: $tok" }
+            }
+        } else {
+            pos.push(tok.clone())
+        }
+        j += 1
+    }
+    let db_path = resolve_db_path(g.explicit_db)
+    if op == "add" {
+        require_writable(g, "dep add")?
+        let (iid, bid) = if !blocked_by.is_empty() && pos.len() >= 1 {
+            (pos[0].clone(), blocked_by)
+        } else if pos.len() >= 2 {
+            (pos[0].clone(), pos[1].clone())
+        } else {
+            fail BeadsError.InvalidInput { message: "usage: bleeds dep add <id> <blocker_id> [--type TYPE]" }
+        }
+        let dep = store_dep_add(db_path, DepParams { issue_id: move iid, blocker_id: move bid, dep_type: dtype })?
+        if g.json_mode {
+            write_json_pretty(dep)?
+        } else if !g.quiet_mode {
+            write_line("Added dependency: ${dep.issue_id} -> ${dep.depends_on_id} (${dep.dep_type})")?
+        }
+        return
+    }
+    if op == "rm" || op == "remove" {
+        require_writable(g, "dep remove")?
+        if pos.len() < 2 { fail BeadsError.InvalidInput { message: "usage: bleeds dep remove <id> <blocker_id>" } }
+        let removed = store_dep_rm(db_path, pos[0], pos[1])?
+        if g.json_mode {
+            write_line("{\"removed\":$removed}")?
+        } else if !g.quiet_mode {
+            write_line("Removed $removed dependency edge(s).")?
+        }
+        return
+    }
+    if op == "list" {
+        if pos.is_empty() { fail BeadsError.InvalidInput { message: "usage: bleeds dep list <id>" } }
+        let items = store_dep_list(db_path, pos[0], direction, g.readonly)?
+        if g.json_mode {
+            let buf = std.bytes.Bytes.with_capacity(items.len() * 384)
+            buf.push_byte(91)
+            let k: u64 = 0
+            while k < items.len() {
+                if k > 0 { buf.push_byte(44) }
+                buf.push_str(encode_dep_issue_json(items[k]))
+                k += 1
+            }
+            buf.push_byte(93)
+            write_json_raw_pretty(buf.to_str() ?? "[]")?
+        } else if items.is_empty() {
+            if !g.quiet_mode { write_line("No dependencies.")? }
+        } else {
+            for item in items { write_line("${format_issue_line(item.issue)} [${item.dependency_type}]")? }
+        }
+        return
+    }
+    if op == "tree" {
+        if pos.is_empty() { fail BeadsError.InvalidInput { message: "usage: bleeds dep tree <id>" } }
+        let gr = store_graph(db_path, pos[0], g.readonly)?
+        if g.json_mode {
+            write_json_pretty(gr)?
+        } else {
+            for it in gr.nodes {
+                write_line(format_issue_line(it))?
+                for e in gr.edges {
+                    if e.issue_id == it.id {
+                        write_line("  └─[${e.dep_type}]→ ${e.depends_on_id}")?
+                    }
+                }
+            }
+        }
+        return
+    }
+    fail BeadsError.InvalidInput { message: "unknown dep subcommand: $op" }
+}

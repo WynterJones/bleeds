@@ -1,0 +1,279 @@
+namespace bleeds
+
+// `prime`: silent exit 0 outside a `.beads` repo (matches Claude SessionStart/PreCompact hook)
+priv fn cmd_prime(sub: [str], mut g: GlobalOpts) needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } fails { BeadsError } {
+    let j: u64 = 0
+    while j < sub.len() {
+        let tok = sub[j]
+        if consume_global_flag(sub, mut j, tok, mut g)? {
+            j += 1
+            continue
+        }
+        // Accept prime flags (--full, --mcp, --stealth, --export) cleanly
+        j += 1
+    }
+    if g.explicit_db.is_empty() {
+        if discover_beads_dir().is_none() {
+            return
+        }
+    }
+    let db_path = resolve_db_path(g.explicit_db)
+    if !(std.sys.Fs.exists(db_path) ?? false) {
+        let ok = try {
+            ensure_db_ready(db_path, g.readonly)?
+            true
+        } catch {
+            BeadsError.NotInitialized => false
+            e => fail e
+        }
+        if !ok { return }
+    }
+    render_prime_output(db_path, g.readonly)?
+}
+
+// `hooks run <hook-name>`: called by .git/hooks/* across existing repos.
+// Writes ONLY to gitignored `.beads/bleeds-backup/` (never overwrites Dolt's backup/ or dirties git)
+// and propagates any real failure with non-zero exit code.
+priv fn cmd_hooks(sub: [str], mut g: GlobalOpts) needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } fails { BeadsError } {
+    let j: u64 = 0
+    let pos: Vec<str> = []
+    while j < sub.len() {
+        let tok = sub[j]
+        if tok.starts_with("-") {
+            if !consume_global_flag(sub, mut j, tok, mut g)? {
+                // ignore unknown hook flags for compat
+            }
+        } else {
+            pos.push(tok.clone())
+        }
+        j += 1
+    }
+    if !pos.is_empty() && pos[0] == "run" {
+        let hook_name = if pos.len() > 1 { pos[1].clone() } else { "" }
+        if hook_name == "pre-commit" {
+            require_writable(g, "hooks run pre-commit")?
+            let db_path = resolve_db_path(g.explicit_db)
+            if (std.sys.Fs.exists(db_path) ?? false) {
+                let bdir = std.path.parent(db_path) catch { std.NotFound { .. } => ".beads" }
+                let _ = store_backup(db_path, std.path.join(bdir, "bleeds-backup"), false)?
+            }
+        }
+        return
+    }
+    if !pos.is_empty() && pos[0] == "install" {
+        fail BeadsError.InvalidInput { message: "bleeds does not require git hooks (data lives in local .beads/bleeds.db)" }
+    }
+    if !g.quiet_mode {
+        write_line("bleeds hooks: local bsqlite (zero daemon)")?
+    }
+}
+
+// `dolt remote list`: Farmwork checks this to reconcile local-only AGENTS.md instructions
+priv fn cmd_dolt(sub: [str], g: GlobalOpts) needs { std.sys.Stdio } fails { BeadsError } {
+    if sub.len() >= 2 && sub[0] == "remote" && sub[1] == "list" {
+        if !g.quiet_mode { write_line("no remotes")? }
+        return
+    }
+    if !g.quiet_mode { write_line("bleeds uses local bsqlite (no Dolt server needed)")? }
+}
+
+priv fn cmd_init(sub: [str], mut g: GlobalOpts) needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } fails { BeadsError } {
+    let prefix = ""
+    let j: u64 = 0
+    while j < sub.len() {
+        let tok = sub[j]
+        let (flag, inline_val) = split_long_flag(tok)
+        if flag == "--prefix" || flag == "-p" {
+            prefix = take_flag_val(sub, mut j, flag, inline_val)?
+        } else if flag == "--database" || flag == "--backend" || flag == "--server-host" || flag == "--server-port" || flag == "--server-user" {
+            let _ = take_flag_val(sub, mut j, flag, inline_val)?
+        } else if flag == "--server" || flag == "--force" || flag == "--stealth" || flag == "--skip-hooks" || flag == "--skip-merge-driver" {
+            // compatibility no-ops
+        } else if consume_global_flag(sub, mut j, tok, mut g)? {
+            // handled
+        } else {
+            fail BeadsError.InvalidInput { message: "unknown flag for init: $tok" }
+        }
+        j += 1
+    }
+    require_writable(g, "init")?
+    let db_path = if !g.explicit_db.is_empty() {
+        g.explicit_db.clone()
+    } else if std.sys.Env.var("BLEEDS_DB") is .Some(v) && !v.trim().is_empty() {
+        v.trim()
+    } else if std.sys.Env.var("BEADS_DB") is .Some(v) && !v.trim().is_empty() {
+        v.trim()
+    } else if std.sys.Env.var("BEADS_DIR") is .Some(d) && !d.trim().is_empty() {
+        std.path.join(d.trim(), "bleeds.db")
+    } else {
+        ".beads/bleeds.db"
+    }
+    let eff_prefix = if prefix.is_empty() {
+        let cwd = std.path.resolve(".") catch { std.sys.IoError { .. } => "." }
+        let leaf = std.path.file_name_in(std.path.host_flavor(), cwd) catch { std.NotFound { .. } => "bd" }
+        let short_leaf = if leaf.len() > 8 { leaf[0..8].clone() } else { leaf }
+        sanitize_prefix(ascii_lower_str(short_leaf))
+    } else {
+        prefix
+    }
+    let report = store_init(db_path, eff_prefix)?
+    if g.json_mode {
+        write_json_pretty(report)?
+    } else if !g.quiet_mode {
+        if report.created {
+            write_line("Initialized bleeds at ${report.db_path} (prefix: ${report.prefix})")?
+        } else {
+            write_line("bleeds already initialized at ${report.db_path} (prefix: ${report.prefix})")?
+        }
+    }
+}
+
+priv fn cmd_where(sub: [str], mut g: GlobalOpts) needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } fails { BeadsError } {
+    let j: u64 = 0
+    while j < sub.len() {
+        let tok = sub[j]
+        if !consume_global_flag(sub, mut j, tok, mut g)? {
+            fail BeadsError.InvalidInput { message: "unknown flag for where: $tok" }
+        }
+        j += 1
+    }
+    let db_path = resolve_db_path(g.explicit_db)
+    let rep = store_where(db_path, g.readonly)?
+    if g.json_mode {
+        write_json_pretty(rep)?
+    } else {
+        write_line("Path: ${rep.path}\nPrefix: ${rep.prefix}\nDatabase: ${rep.database_path}")?
+    }
+}
+
+priv fn cmd_info(sub: [str], mut g: GlobalOpts) needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } fails { BeadsError } {
+    let j: u64 = 0
+    while j < sub.len() {
+        let tok = sub[j]
+        if !consume_global_flag(sub, mut j, tok, mut g)? {
+            fail BeadsError.InvalidInput { message: "unknown flag for info: $tok" }
+        }
+        j += 1
+    }
+    let db_path = resolve_db_path(g.explicit_db)
+    let rep = store_where(db_path, g.readonly)?
+    let summary = store_status(db_path, g.readonly)?
+    if g.json_mode {
+        write_json_pretty(rep)?
+    } else {
+        write_line("Bleeds Database Information\n===========================\nDatabase: ${rep.database_path}\nEngine: pure-Blood bsqlite (zero daemon)\nPrefix: ${rep.prefix}\nIssue Count: ${summary.total_issues}")?
+    }
+}
+
+priv fn cmd_doctor(sub: [str], mut g: GlobalOpts) needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } fails { BeadsError } {
+    let j: u64 = 0
+    while j < sub.len() {
+        let tok = sub[j]
+        if !consume_global_flag(sub, mut j, tok, mut g)? {
+            fail BeadsError.InvalidInput { message: "unknown flag for doctor: $tok" }
+        }
+        j += 1
+    }
+    let db_path = resolve_db_path(g.explicit_db)
+    let rep = store_doctor(db_path, g.readonly)?
+    if g.json_mode {
+        write_json_pretty(rep)?
+    } else {
+        let verdict = if rep.ok { "OK" } else { "ISSUES FOUND" }
+        write_line("bleeds doctor: $verdict (${rep.total_issues} issues, ${rep.total_deps} deps, cycle=${rep.has_cycle}, orphan_deps=${rep.orphan_deps})")?
+        for f in rep.findings {
+            write_line("  - $f")?
+        }
+    }
+    if !rep.ok {
+        fail BeadsError.Db { message: "doctor found integrity problems" }
+    }
+}
+
+priv fn cmd_types(sub: [str], mut g: GlobalOpts) needs { std.sys.Stdio } fails { BeadsError } {
+    let j: u64 = 0
+    while j < sub.len() {
+        let tok = sub[j]
+        if !consume_global_flag(sub, mut j, tok, mut g)? {
+            fail BeadsError.InvalidInput { message: "unknown flag for types: $tok" }
+        }
+        j += 1
+    }
+    let valid: Vec<str> = ["task", "bug", "feature", "epic", "chore", "decision"]
+    if g.json_mode {
+        write_json_pretty(valid)?
+    } else {
+        for t in valid { write_line(t)? }
+    }
+}
+
+priv fn cmd_stale(sub: [str], mut g: GlobalOpts) needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } fails { BeadsError } {
+    let days: u64 = 30
+    let status_f = ""
+    let limit: u64 = 0
+    let j: u64 = 0
+    while j < sub.len() {
+        let tok = sub[j]
+        let (flag, inline_val) = split_long_flag(tok)
+        if flag == "--days" || flag == "-d" {
+            let dv = take_flag_val(sub, mut j, flag, inline_val)?
+            days = parse_u64_flag(dv, flag)?
+        } else if flag == "--status" || flag == "-s" {
+            status_f = take_flag_val(sub, mut j, flag, inline_val)?
+        } else if flag == "--limit" || flag == "-n" {
+            let lv = take_flag_val(sub, mut j, flag, inline_val)?
+            limit = parse_u64_flag(lv, flag)?
+        } else if consume_global_flag(sub, mut j, tok, mut g)? {
+            // handled
+        } else {
+            fail BeadsError.InvalidInput { message: "unknown flag for stale: $tok" }
+        }
+        j += 1
+    }
+    let db_path = resolve_db_path(g.explicit_db)
+    let items = store_stale(db_path, days, status_f, limit, g.readonly)?
+    if g.json_mode {
+        write_json_pretty(items)?
+    } else if items.is_empty() {
+        if !g.quiet_mode { write_line("No stale issues (older than $days days).")? }
+    } else {
+        for it in items { write_line(format_issue_line(it))? }
+    }
+}
+
+priv fn cmd_graph(sub: [str], mut g: GlobalOpts) needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } fails { BeadsError } {
+    let root_id = ""
+    let j: u64 = 0
+    while j < sub.len() {
+        let tok = sub[j]
+        if tok.starts_with("-") {
+            let (flag, inline_val) = split_long_flag(tok)
+            if flag == "--all" {
+                let _ = eval_bool_flag(inline_val, flag)?
+            } else if flag == "--compact" || flag == "--box" {
+                // compat formatting flags
+            } else if !consume_global_flag(sub, mut j, tok, mut g)? {
+                fail BeadsError.InvalidInput { message: "unknown flag for graph: $tok" }
+            }
+        } else if root_id.is_empty() {
+            root_id = tok.clone()
+        }
+        j += 1
+    }
+    let db_path = resolve_db_path(g.explicit_db)
+    let gr = store_graph(db_path, root_id, g.readonly)?
+    if g.json_mode {
+        write_json_pretty(gr)?
+    } else if gr.nodes.is_empty() {
+        if !g.quiet_mode { write_line("Empty graph.")? }
+    } else {
+        for it in gr.nodes {
+            write_line(format_issue_line(it))?
+            for e in gr.edges {
+                if e.issue_id == it.id {
+                    write_line("  └─[${e.dep_type}]→ ${e.depends_on_id}")?
+                }
+            }
+        }
+    }
+}

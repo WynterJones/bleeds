@@ -1,0 +1,354 @@
+namespace bleeds
+
+priv fn cmd_list(sub: [str], mut g: GlobalOpts) needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } fails { BeadsError } {
+    let flt = default_list_filter(false)
+    let j: u64 = 0
+    while j < sub.len() {
+        let tok = sub[j]
+        let (flag, inline_val) = split_long_flag(tok)
+        if flag == "--status" || flag == "-s" {
+            flt.status = take_flag_val(sub, mut j, flag, inline_val)?
+        } else if flag == "--all" {
+            flt.include_all = eval_bool_flag(inline_val, flag)?
+        } else if flag == "--ready" {
+            flt.ready_only = eval_bool_flag(inline_val, flag)?
+        } else if flag == "--type" || flag == "-t" {
+            flt.issue_type = take_flag_val(sub, mut j, flag, inline_val)?
+        } else if flag == "--priority" || flag == "-p" {
+            let pv = take_flag_val(sub, mut j, flag, inline_val)?
+            flt.priority = .Some(parse_priority(pv)?)
+        } else if flag == "--assignee" || flag == "-a" {
+            flt.assignee = take_flag_val(sub, mut j, flag, inline_val)?
+        } else if flag == "--label" || flag == "--labels" || flag == "-l" {
+            let raw_l = take_flag_val(sub, mut j, flag, inline_val)?
+            for l in split_csv(raw_l) { flt.labels.push(l.clone()) }
+        } else if flag == "--parent" {
+            flt.parent_id = take_flag_val(sub, mut j, flag, inline_val)?
+        } else if flag == "--id" {
+            flt.id_filter = take_flag_val(sub, mut j, flag, inline_val)?
+        } else if flag == "--title" || flag == "--title-contains" {
+            flt.title_contains = take_flag_val(sub, mut j, flag, inline_val)?
+        } else if flag == "--desc-contains" {
+            flt.desc_contains = take_flag_val(sub, mut j, flag, inline_val)?
+        } else if flag == "--limit" || flag == "-n" {
+            let lv = take_flag_val(sub, mut j, flag, inline_val)?
+            flt.limit = parse_u64_flag(lv, flag)?
+        } else if flag == "--reverse" || flag == "-r" {
+            flt.reverse = eval_bool_flag(inline_val, flag)?
+        } else if flag == "--sort" {
+            let _ = take_flag_val(sub, mut j, flag, inline_val)?
+        } else if flag == "--flat" || flag == "--tree" || flag == "--pretty" || flag == "--long" {
+            // output formatting flags accepted cleanly
+        } else if consume_global_flag(sub, mut j, tok, mut g)? {
+            // handled
+        } else {
+            fail BeadsError.InvalidInput { message: "unknown flag for list: $tok" }
+        }
+        j += 1
+    }
+    flt.readonly = g.readonly
+    let db_path = resolve_db_path(g.explicit_db)
+    let items = store_list(db_path, flt)?
+    if g.json_mode {
+        write_json_pretty(items)?
+    } else if items.is_empty() {
+        if !g.quiet_mode { write_line("No issues found.")? }
+    } else {
+        for it in items {
+            write_line(format_issue_line(it))?
+        }
+    }
+}
+
+priv fn cmd_show(sub: [str], mut g: GlobalOpts) needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } fails { BeadsError } {
+    let ids: Vec<str> = []
+    let j: u64 = 0
+    while j < sub.len() {
+        let tok = sub[j]
+        if tok.starts_with("-") {
+            if !consume_global_flag(sub, mut j, tok, mut g)? {
+                fail BeadsError.InvalidInput { message: "unknown flag for show: $tok" }
+            }
+        } else {
+            ids.push(tok.clone())
+        }
+        j += 1
+    }
+    let db_path = resolve_db_path(g.explicit_db)
+    let details = store_show_many(db_path, ids.view_of(), g.readonly)?
+    if g.json_mode {
+        let buf = std.bytes.Bytes.with_capacity(details.len() * 640)
+        buf.push_byte(91)
+        let k: u64 = 0
+        while k < details.len() {
+            if k > 0 { buf.push_byte(44) }
+            buf.push_str(encode_show_detail_json(details[k]))
+            k += 1
+        }
+        buf.push_byte(93)
+        let raw_arr = buf.to_str() ?? "[]"
+        write_json_raw_pretty(raw_arr)?
+    } else {
+        for d in details {
+            write_line(format_issue_line(d.issue))?
+            if !d.issue.description.is_empty() { write_line("  ${d.issue.description}")? }
+            if !d.issue.notes.is_empty() { write_line("  notes: ${d.issue.notes}")? }
+            if !d.issue.design.is_empty() { write_line("  design: ${d.issue.design}")? }
+            if !d.issue.acceptance_criteria.is_empty() { write_line("  acceptance: ${d.issue.acceptance_criteria}")? }
+            if !d.labels.is_empty() { write_line("  labels: ${std.text.join(d.labels, ", ")}")? }
+            if !d.dependencies.is_empty() {
+                let dep_ids: Vec<str> = []
+                for dep in d.dependencies { dep_ids.push("${dep.dep_type}:${dep.depends_on_id}") }
+                write_line("  dependencies: ${std.text.join(dep_ids, ", ")}")?
+            }
+            if !d.dependents.is_empty() {
+                let rev_ids: Vec<str> = []
+                for dep in d.dependents { rev_ids.push("${dep.dep_type}:${dep.issue_id}") }
+                write_line("  dependents: ${std.text.join(rev_ids, ", ")}")?
+            }
+            for c in d.comments {
+                write_line("  comment #${c.id} (${c.author}): ${c.body}")?
+            }
+        }
+    }
+}
+
+priv fn cmd_status(sub: [str], mut g: GlobalOpts) needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } fails { BeadsError } {
+    let j: u64 = 0
+    while j < sub.len() {
+        let tok = sub[j]
+        if !consume_global_flag(sub, mut j, tok, mut g)? {
+            fail BeadsError.InvalidInput { message: "unknown flag for status: $tok" }
+        }
+        j += 1
+    }
+    let db_path = resolve_db_path(g.explicit_db)
+    let summary = store_status(db_path, g.readonly)?
+    if g.json_mode {
+        write_json_pretty(StatusOutput { summary })?
+    } else {
+        write_line("Total: ${summary.total_issues} | Open: ${summary.open_issues} | Ready: ${summary.ready_issues} | In Progress: ${summary.in_progress_issues} | Blocked: ${summary.blocked_issues} | Deferred: ${summary.deferred_issues} | Closed: ${summary.closed_issues}")?
+    }
+}
+
+priv fn cmd_ready(sub: [str], mut g: GlobalOpts) needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } fails { BeadsError } {
+    let rf = default_ready_filter(10, false)
+    let with_lanes = false
+    let j: u64 = 0
+    while j < sub.len() {
+        let tok = sub[j]
+        let (flag, inline_val) = split_long_flag(tok)
+        if flag == "--limit" || flag == "-n" {
+            let lv = take_flag_val(sub, mut j, flag, inline_val)?
+            rf.limit = parse_u64_flag(lv, flag)?
+        } else if flag == "--label" || flag == "--labels" || flag == "-l" {
+            let raw_l = take_flag_val(sub, mut j, flag, inline_val)?
+            for l in split_csv(raw_l) { rf.labels.push(l.clone()) }
+        } else if flag == "--type" || flag == "-t" {
+            rf.issue_type = take_flag_val(sub, mut j, flag, inline_val)?
+        } else if flag == "--parent" {
+            rf.parent_id = take_flag_val(sub, mut j, flag, inline_val)?
+        } else if flag == "--assignee" || flag == "-a" {
+            rf.assignee = take_flag_val(sub, mut j, flag, inline_val)?
+        } else if flag == "--unassigned" || flag == "-u" {
+            rf.unassigned = eval_bool_flag(inline_val, flag)?
+        } else if flag == "--priority" || flag == "-p" {
+            let pv = take_flag_val(sub, mut j, flag, inline_val)?
+            rf.priority = .Some(parse_priority(pv)?)
+        } else if flag == "--sort" {
+            let _ = take_flag_val(sub, mut j, flag, inline_val)?
+        } else if flag == "--lanes" {
+            with_lanes = eval_bool_flag(inline_val, flag)?
+        } else if consume_global_flag(sub, mut j, tok, mut g)? {
+            // handled
+        } else {
+            fail BeadsError.InvalidInput { message: "unknown flag for ready: $tok" }
+        }
+        j += 1
+    }
+    rf.readonly = g.readonly
+    let db_path = resolve_db_path(g.explicit_db)
+    let out = store_ready(db_path, rf)?
+    if g.json_mode {
+        if with_lanes {
+            write_json_pretty(out)?
+        } else {
+            write_json_pretty(out.ready)?
+        }
+    } else {
+        if out.ready.is_empty() {
+            if !g.quiet_mode { write_line("No ready issues.")? }
+        } else {
+            for it in out.ready {
+                write_line(format_issue_line(it))?
+            }
+        }
+        if with_lanes {
+            write_line("Lanes (${out.lanes.mode}): ${out.lanes.recommendation}")?
+        }
+    }
+}
+
+priv fn cmd_blocked(sub: [str], mut g: GlobalOpts) needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } fails { BeadsError } {
+    let parent_f = ""
+    let j: u64 = 0
+    while j < sub.len() {
+        let tok = sub[j]
+        let (flag, inline_val) = split_long_flag(tok)
+        if flag == "--parent" {
+            parent_f = take_flag_val(sub, mut j, flag, inline_val)?
+        } else if consume_global_flag(sub, mut j, tok, mut g)? {
+            // handled
+        } else {
+            fail BeadsError.InvalidInput { message: "unknown flag for blocked: $tok" }
+        }
+        j += 1
+    }
+    let db_path = resolve_db_path(g.explicit_db)
+    let items = store_blocked(db_path, parent_f, g.readonly)?
+    if g.json_mode {
+        write_json_pretty(items)?
+    } else if items.is_empty() {
+        if !g.quiet_mode { write_line("No blocked issues.")? }
+    } else {
+        for it in items { write_line(format_issue_line(it))? }
+    }
+}
+
+priv fn cmd_children(sub: [str], mut g: GlobalOpts) needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } fails { BeadsError } {
+    let pid = ""
+    let j: u64 = 0
+    while j < sub.len() {
+        let tok = sub[j]
+        if tok.starts_with("-") {
+            if !consume_global_flag(sub, mut j, tok, mut g)? {
+                fail BeadsError.InvalidInput { message: "unknown flag for children: $tok" }
+            }
+        } else if pid.is_empty() {
+            pid = tok.clone()
+        } else {
+            fail BeadsError.InvalidInput { message: "unexpected extra argument for children: $tok" }
+        }
+        j += 1
+    }
+    if pid.is_empty() {
+        fail BeadsError.InvalidInput { message: "children requires a parent issue id" }
+    }
+    let db_path = resolve_db_path(g.explicit_db)
+    let kids = store_children(db_path, pid, g.readonly)?
+    if g.json_mode {
+        write_json_pretty(kids)?
+    } else if kids.is_empty() {
+        if !g.quiet_mode { write_line("No child issues.")? }
+    } else {
+        for it in kids { write_line(format_issue_line(it))? }
+    }
+}
+
+priv fn cmd_search(sub: [str], mut g: GlobalOpts) needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } fails { BeadsError } {
+    let query = ""
+    let status_f = ""
+    let type_f = ""
+    let assignee_f = ""
+    let label_f = ""
+    let desc_f = ""
+    let limit: u64 = 50
+    let j: u64 = 0
+    while j < sub.len() {
+        let tok = sub[j]
+        let (flag, inline_val) = split_long_flag(tok)
+        if flag == "--query" {
+            query = take_flag_val(sub, mut j, flag, inline_val)?
+        } else if flag == "--status" || flag == "-s" {
+            status_f = take_flag_val(sub, mut j, flag, inline_val)?
+        } else if flag == "--type" || flag == "-t" {
+            type_f = take_flag_val(sub, mut j, flag, inline_val)?
+        } else if flag == "--assignee" || flag == "-a" {
+            assignee_f = take_flag_val(sub, mut j, flag, inline_val)?
+        } else if flag == "--label" || flag == "-l" {
+            label_f = take_flag_val(sub, mut j, flag, inline_val)?
+        } else if flag == "--desc-contains" {
+            desc_f = take_flag_val(sub, mut j, flag, inline_val)?
+        } else if flag == "--limit" || flag == "-n" {
+            let lv = take_flag_val(sub, mut j, flag, inline_val)?
+            limit = parse_u64_flag(lv, flag)?
+        } else if tok.starts_with("-") {
+            if !consume_global_flag(sub, mut j, tok, mut g)? {
+                fail BeadsError.InvalidInput { message: "unknown flag for search: $tok" }
+            }
+        } else if query.is_empty() {
+            query = tok.clone()
+        } else {
+            query.push(" ")
+            query.push(tok)
+        }
+        j += 1
+    }
+    let db_path = resolve_db_path(g.explicit_db)
+    let items = store_search(db_path, SearchParams {
+        query,
+        status: status_f,
+        issue_type: type_f,
+        assignee: assignee_f,
+        label: label_f,
+        desc_contains: desc_f,
+        limit,
+        readonly: g.readonly,
+    })?
+    if g.json_mode {
+        write_json_pretty(items)?
+    } else if items.is_empty() {
+        if !g.quiet_mode { write_line("No matching issues.")? }
+    } else {
+        for it in items { write_line(format_issue_line(it))? }
+    }
+}
+
+priv fn cmd_count(sub: [str], mut g: GlobalOpts) needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } fails { BeadsError } {
+    let flt = default_list_filter(false)
+    flt.include_all = true
+    flt.limit = 0
+    let group_by = ""
+    let j: u64 = 0
+    while j < sub.len() {
+        let tok = sub[j]
+        let (flag, inline_val) = split_long_flag(tok)
+        if flag == "--status" || flag == "-s" {
+            flt.status = take_flag_val(sub, mut j, flag, inline_val)?
+        } else if flag == "--type" || flag == "-t" {
+            flt.issue_type = take_flag_val(sub, mut j, flag, inline_val)?
+        } else if flag == "--assignee" || flag == "-a" {
+            flt.assignee = take_flag_val(sub, mut j, flag, inline_val)?
+        } else if flag == "--label" || flag == "--labels" || flag == "-l" {
+            let raw_l = take_flag_val(sub, mut j, flag, inline_val)?
+            for l in split_csv(raw_l) { flt.labels.push(l.clone()) }
+        } else if flag == "--by-status" {
+            group_by = "status"
+        } else if flag == "--by-priority" {
+            group_by = "priority"
+        } else if flag == "--by-type" {
+            group_by = "type"
+        } else if flag == "--by-assignee" {
+            group_by = "assignee"
+        } else if consume_global_flag(sub, mut j, tok, mut g)? {
+            // handled
+        } else {
+            fail BeadsError.InvalidInput { message: "unknown flag for count: $tok" }
+        }
+        j += 1
+    }
+    flt.readonly = g.readonly
+    let db_path = resolve_db_path(g.explicit_db)
+    if group_by.is_empty() {
+        let res = store_count(db_path, flt)?
+        if g.json_mode { write_json_pretty(res)? } else { write_line("${res.count}")? }
+    } else {
+        let res = store_count_by(db_path, flt, group_by)?
+        if g.json_mode {
+            write_json_pretty(res)?
+        } else {
+            write_line("Total: ${res.total}")?
+            for grp in res.groups { write_line("  ${grp.group}: ${grp.count}")? }
+        }
+    }
+}

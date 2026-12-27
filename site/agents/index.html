@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="en" data-calm="false">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Bleeds for AI Agents — AGENTS.md, Hooks & Work Lanes</title>
+  <meta name="description" content="Setup guide for Claude Code, Codex, and multi-agent fleets. Copyable AGENTS.md prompt, SessionStart hooks, parallel Work Lanes protocol, and llms.txt." />
+  <meta name="theme-color" content="#05070e" />
+  <link rel="canonical" href="https://bleeds.wynter.ai/agents/" />
+  <link rel="icon" href="/favicon.ico" sizes="32x32" />
+  <link rel="icon" type="image/png" href="/favicon.png" />
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="Bleeds" />
+  <meta property="og:title" content="Bleeds for AI Agents — AGENTS.md, Hooks & Work Lanes" />
+  <meta property="og:description" content="Setup guide for Claude Code, Codex, and multi-agent fleets. Copyable AGENTS.md prompt, SessionStart hooks, parallel Work Lanes protocol, and llms.txt." />
+  <meta property="og:url" content="https://bleeds.wynter.ai/agents/" />
+  <meta property="og:image" content="https://bleeds.wynter.ai/og.png" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="Bleeds for AI Agents — AGENTS.md, Hooks & Work Lanes" />
+  <meta name="twitter:description" content="Setup guide for Claude Code, Codex, and multi-agent fleets. Copyable AGENTS.md prompt, SessionStart hooks, parallel Work Lanes protocol, and llms.txt." />
+  <meta name="twitter:image" content="https://bleeds.wynter.ai/og.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@700;800&family=Barlow:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&display=optional" rel="stylesheet" />
+  <link rel="stylesheet" href="/assets/bleeds-2dd24bbdac.css" />
+  <script defer data-domain="bleeds.wynter.ai,all.wynter.ai" src="https://stats.wynter.ai/js/script.outbound-links.tagged-events.js"></script>
+  
+  <script type="application/ld+json">{"@context":"https://schema.org","@type":"TechArticle","headline":"Using Bleeds with AI Coding Agents (Claude Code, Codex, AGENTS.md)","url":"https://bleeds.wynter.ai/agents/","author":{"@type":"Person","name":"Wynter Jones","url":"https://wynter.ai"}}</script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to main content</a>
+  <header class="site-header">
+    <div class="wrap nav-bar">
+      <a class="brand-link" href="/" aria-label="Bleeds home">
+        <img class="brand-sticker" src="/img/brand/bleeds-logo.webp" alt="BLEEDS" width="178" height="58" decoding="async" />
+      </a>
+      <nav aria-label="Primary">
+        <ul class="nav-links">
+          <li><a href="/">Overview</a></li>
+          <li><a href="/vs-beads/">vs Beads</a></li>
+          <li><a href="/docs/">Docs & CLI</a></li>
+          <li><a href="/agents/" aria-current="page">For AI Agents</a></li>
+        </ul>
+      </nav>
+      <div class="nav-actions">
+        <button type="button" class="calm-btn" data-calm-toggle aria-pressed="false" title="Pause scroll effects and ambient motion">
+          <span class="calm-dot" aria-hidden="true"></span>
+          <span data-calm-label>Calm Mode</span>
+        </button>
+        <a class="btn btn-primary btn-sm nav-cta-mini" href="/#install">Install</a>
+        <button type="button" class="menu-btn" popovertarget="mobile-nav" aria-label="Open menu">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
+            <line x1="3" y1="7" x2="21" y2="7"></line>
+            <line x1="3" y1="12" x2="21" y2="12"></line>
+            <line x1="3" y1="17" x2="21" y2="17"></line>
+          </svg>
+        </button>
+      </div>
+    </div>
+    <nav id="mobile-nav" popover aria-label="Mobile navigation">
+      <ul class="mobile-nav-list">
+        <li><a href="/">Overview</a></li>
+        <li><a href="/vs-beads/">vs Beads</a></li>
+        <li><a href="/docs/">Docs & CLI</a></li>
+        <li><a href="/agents/" aria-current="page">For AI Agents</a></li>
+        <li><a href="/#install">Install Bleeds</a></li>
+      </ul>
+    </nav>
+  </header>
+  <main id="main">
+    <section class="sub-hero">
+      <div class="wrap">
+        <h1 class="hero-title">Docs for <span class="crimson">AI Agents</span></h1>
+        <p class="lead" style="margin-top: 16px;">
+          Paste these blocks straight into <code>AGENTS.md</code>, <code>CLAUDE.md</code>, or your Claude Code settings so every session starts with live task memory and zero duplicate agent work.
+        </p>
+        <p style="margin-top: 14px;">
+          Machine-readable summary for LLM fetchers: <a href="/llms.txt"><code>https://bleeds.wynter.ai/llms.txt</code></a>
+        </p>
+      </div>
+    </section>
+
+    <section class="prose-section">
+      <div class="wrap" style="display: grid; gap: 28px;">
+        <article class="card">
+          <div class="code-block-head">
+            <span>1. Paste into AGENTS.md or CLAUDE.md</span>
+            <button type="button" class="copy-btn" data-copy-target="#agents-md-snippet">Copy Snippet</button>
+          </div>
+          <pre class="code-block"><code id="agents-md-snippet">## Task Memory (Bleeds / bd)
+- Always check ready work before starting: `bd ready --lanes --json`
+- Claim a task atomically before editing files: `bd update &lt;id&gt; --claim --actor "$AGENT_NAME"`
+- If claim fails with "already claimed", pick another ready task in a non-overlapping lane.
+- Record file ownership on new tasks so parallel agents avoid merge conflicts:
+  `bd create "Task title" -p1 -tfeature --lane api --paths "src/api/**"`
+- Close finished work with concrete verification notes:
+  `bd close &lt;id&gt; --reason "Tests and live check passed"`
+- Save lasting project conventions across compactions:
+  `bd remember "Always run just test before deploy" --key test-rule`</code></pre>
+        </article>
+
+        <article class="card">
+          <div class="code-block-head">
+            <span>2. Claude Code SessionStart &amp; PreCompact Hook (~/.claude/settings.json)</span>
+            <button type="button" class="copy-btn" data-copy-target="#claude-hook-snippet">Copy JSON</button>
+          </div>
+          <pre class="code-block"><code id="claude-hook-snippet">{
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "",
+        "hooks": [{ "type": "command", "command": "bd prime" }]
+      }
+    ],
+    "PreCompact": [
+      {
+        "matcher": "",
+        "hooks": [{ "type": "command", "command": "bd prime" }]
+      }
+    ]
+  }
+}</code></pre>
+          <p style="margin-top: 12px; color: var(--muted);">
+            <code>bd prime</code> exits silently with status 0 in folders without a <code>.beads/</code> directory, and injects live counts, ready work, lane recommendations, and project memories in ~9.4 ms wherever a repo uses Bleeds.
+          </p>
+        </article>
+
+        <article class="card">
+          <div class="code-block-head">
+            <span>3. Parallel Multi-Agent Work Lanes Protocol</span>
+            <button type="button" class="copy-btn" data-copy-target="#lanes-snippet">Copy Commands</button>
+          </div>
+          <pre class="code-block"><code id="lanes-snippet"># Create two independent lanes in the same repo
+bd create "Build checkout API" -p1 --lane api --paths "server/checkout/**"
+bd create "Polish checkout UI" -p1 --lane ui  --paths "web/checkout/**"
+
+# Ask Bleeds which tasks are safe to run in parallel right now
+bd ready --lanes --json</code></pre>
+          <p style="margin-top: 12px; color: var(--muted);">
+            When two ready tasks touch overlapping globs (for example <code>src/**</code> and <code>src/auth/login.ts</code>), Bleeds flags the exact overlap pair in <code>lanes.overlaps</code> so your coordinator sequences them cleanly instead of creating merge conflicts.
+          </p>
+        </article>
+      </div>
+    </section>
+  </main>
+  <script defer src="https://wynter.ai/widgets/ecosystem.js"></script>
+  <wynter-ecosystem theme="dark"></wynter-ecosystem>
+  <footer class="site-footer">
+    <div class="wrap footer-row">
+      <a class="footer-brand" href="https://wynter.ai" target="_blank" rel="noopener noreferrer">
+        <img src="https://wynter.ai/assets/logo-c846ad1b.png" alt="Wynter.ai" width="76" height="22" loading="lazy" decoding="async" />
+        <span>Created by Wynter Jones</span>
+      </a>
+      <nav class="footer-links" aria-label="Footer">
+        <a href="/vs-beads/">vs Beads</a>
+        <a href="/docs/">Docs</a>
+        <a href="/agents/">For Agents</a>
+        <a href="/llms.txt">llms.txt</a>
+        <a href="/terms/">Terms</a>
+        <a href="/privacy/">Privacy</a>
+      </nav>
+    </div>
+  </footer>
+  <script defer src="/assets/bleeds-977d5d7697.js"></script>
+</body>
+</html>

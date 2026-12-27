@@ -1,0 +1,208 @@
+<!doctype html>
+<html lang="en" data-calm="false">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Bleeds vs Beads (bd) — Benchmarks & Migration Guide</title>
+  <meta name="description" content="Side-by-side comparison of Bleeds (pure Blood and SQLite) vs Beads (bd 0.60 and Dolt). Verified 80-issue repo timings, zero daemon RAM, and safe rollback." />
+  <meta name="theme-color" content="#05070e" />
+  <link rel="canonical" href="https://bleeds.wynter.ai/vs-beads/" />
+  <link rel="icon" href="/favicon.ico" sizes="32x32" />
+  <link rel="icon" type="image/png" href="/favicon.png" />
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="Bleeds" />
+  <meta property="og:title" content="Bleeds vs Beads (bd) — Benchmarks & Migration Guide" />
+  <meta property="og:description" content="Side-by-side comparison of Bleeds (pure Blood and SQLite) vs Beads (bd 0.60 and Dolt). Verified 80-issue repo timings, zero daemon RAM, and safe rollback." />
+  <meta property="og:url" content="https://bleeds.wynter.ai/vs-beads/" />
+  <meta property="og:image" content="https://bleeds.wynter.ai/og.png" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="Bleeds vs Beads (bd) — Benchmarks & Migration Guide" />
+  <meta name="twitter:description" content="Side-by-side comparison of Bleeds (pure Blood and SQLite) vs Beads (bd 0.60 and Dolt). Verified 80-issue repo timings, zero daemon RAM, and safe rollback." />
+  <meta name="twitter:image" content="https://bleeds.wynter.ai/og.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@700;800&family=Barlow:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&display=optional" rel="stylesheet" />
+  <link rel="stylesheet" href="/assets/bleeds-2dd24bbdac.css" />
+  <script defer data-domain="bleeds.wynter.ai,all.wynter.ai" src="https://stats.wynter.ai/js/script.outbound-links.tagged-events.js"></script>
+  
+  <script type="application/ld+json">{"@context":"https://schema.org","@type":"TechArticle","headline":"Bleeds vs Beads (bd): Pure-Blood Local SQLite vs Dolt Server","url":"https://bleeds.wynter.ai/vs-beads/","author":{"@type":"Person","name":"Wynter Jones","url":"https://wynter.ai"}}</script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to main content</a>
+  <header class="site-header">
+    <div class="wrap nav-bar">
+      <a class="brand-link" href="/" aria-label="Bleeds home">
+        <img class="brand-sticker" src="/img/brand/bleeds-logo.webp" alt="BLEEDS" width="178" height="58" decoding="async" />
+      </a>
+      <nav aria-label="Primary">
+        <ul class="nav-links">
+          <li><a href="/">Overview</a></li>
+          <li><a href="/vs-beads/" aria-current="page">vs Beads</a></li>
+          <li><a href="/docs/">Docs & CLI</a></li>
+          <li><a href="/agents/">For AI Agents</a></li>
+        </ul>
+      </nav>
+      <div class="nav-actions">
+        <button type="button" class="calm-btn" data-calm-toggle aria-pressed="false" title="Pause scroll effects and ambient motion">
+          <span class="calm-dot" aria-hidden="true"></span>
+          <span data-calm-label>Calm Mode</span>
+        </button>
+        <a class="btn btn-primary btn-sm nav-cta-mini" href="/#install">Install</a>
+        <button type="button" class="menu-btn" popovertarget="mobile-nav" aria-label="Open menu">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
+            <line x1="3" y1="7" x2="21" y2="7"></line>
+            <line x1="3" y1="12" x2="21" y2="12"></line>
+            <line x1="3" y1="17" x2="21" y2="17"></line>
+          </svg>
+        </button>
+      </div>
+    </div>
+    <nav id="mobile-nav" popover aria-label="Mobile navigation">
+      <ul class="mobile-nav-list">
+        <li><a href="/">Overview</a></li>
+        <li><a href="/vs-beads/" aria-current="page">vs Beads</a></li>
+        <li><a href="/docs/">Docs & CLI</a></li>
+        <li><a href="/agents/">For AI Agents</a></li>
+        <li><a href="/#install">Install Bleeds</a></li>
+      </ul>
+    </nav>
+  </header>
+  <main id="main">
+    <section class="sub-hero">
+      <div class="wrap">
+        <h1 class="hero-title">Bleeds vs <span class="crimson">Beads (bd)</span></h1>
+        <p class="lead" style="margin-top: 16px;">
+          Beads pioneered git-local issue graphs for AI coding agents. Bleeds keeps the exact CLI workflow you already rely on while replacing the 144 MB Go and Dolt server stack with a single 5.54 MB native binary backed by local SQLite.
+        </p>
+      </div>
+    </section>
+
+    <section class="prose-section">
+      <div class="wrap">
+        <h2 class="section-title">Verified Benchmarks (80-Issue Repo)</h2>
+        <p style="color: var(--muted); max-width: 58ch; margin-top: 12px; text-wrap: balance;">
+          Every timing below is the median of 7 runs against the same 80-issue repository snapshot on Apple Silicon, reading and writing <code>.beads/bleeds.db</code> directly with zero background servers.
+        </p>
+
+        <div class="table-shell">
+          <table class="cmp-table">
+            <thead>
+              <tr>
+                <th>Operation</th>
+                <th>Beads (bd 0.60 + Dolt)</th>
+                <th>Bleeds 0.2.0 (Blood + bsqlite)</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td data-label="Operation"><code>--version</code></td>
+                <td data-label="Beads" class="old">132.9 ms</td>
+                <td data-label="Bleeds" class="win">4.0 ms <span>33x faster</span></td>
+              </tr>
+              <tr>
+                <td data-label="Operation"><code>prime</code></td>
+                <td data-label="Beads" class="old">245.0 ms</td>
+                <td data-label="Bleeds" class="win">9.4 ms <span>26x faster</span></td>
+              </tr>
+              <tr>
+                <td data-label="Operation"><code>status --json</code></td>
+                <td data-label="Beads" class="old">380.7 ms</td>
+                <td data-label="Bleeds" class="win">6.4 ms <span>60x faster</span></td>
+              </tr>
+              <tr>
+                <td data-label="Operation"><code>ready --limit 25 --json</code></td>
+                <td data-label="Beads" class="old">223.9 ms</td>
+                <td data-label="Bleeds" class="win">6.8 ms <span>33x faster</span></td>
+              </tr>
+              <tr>
+                <td data-label="Operation"><code>list --all --flat -n 0 --readonly -q --json</code></td>
+                <td data-label="Beads" class="old">259.7 ms</td>
+                <td data-label="Bleeds" class="win">8.2 ms <span>32x faster</span></td>
+              </tr>
+              <tr>
+                <td data-label="Operation"><code>export</code> (stdout NDJSON)</td>
+                <td data-label="Beads" class="old">229.6 ms</td>
+                <td data-label="Bleeds" class="win">11.1 ms <span>21x faster</span></td>
+              </tr>
+              <tr>
+                <td data-label="Operation"><code>export --allow-stale --readonly</code></td>
+                <td data-label="Beads" class="old">Fails (unknown flag on 0.60)</td>
+                <td data-label="Bleeds" class="win">10.5 ms <span>Fixed</span></td>
+              </tr>
+              <tr>
+                <td data-label="Operation">Ready + work-lane planning</td>
+                <td data-label="Beads" class="old">823.3 ms</td>
+                <td data-label="Bleeds" class="win">6.7 ms <span>122x faster</span></td>
+              </tr>
+              <tr>
+                <td data-label="Operation">16-process parallel claim race</td>
+                <td data-label="Beads" class="old">Requires shared Dolt server</td>
+                <td data-label="Bleeds" class="win">1 winner, 15 clean rejects, 0 lock errors</td>
+              </tr>
+              <tr>
+                <td data-label="Operation">Disk footprint</td>
+                <td data-label="Beads" class="old">144.2 MB</td>
+                <td data-label="Bleeds" class="win">5.54 MB <span>26x smaller</span></td>
+              </tr>
+              <tr>
+                <td data-label="Operation">Idle background RAM</td>
+                <td data-label="Beads" class="old">545.8 MB</td>
+                <td data-label="Bleeds" class="win">0 MB <span>Zero daemon</span></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="prose-grid two-col" style="margin-top: 40px;">
+          <article class="card">
+            <h3>When Bleeds is the right call</h3>
+            <p style="margin-top: 10px;">
+              Choose Bleeds when your AI agents run locally on one workstation or across local git worktrees and you want instant sub-10 ms queries, zero background Dolt memory usage, zero orphaned server processes, standard SQLite inspection, and native parallel work-lane planning.
+            </p>
+          </article>
+          <article class="card">
+            <h3>When to stick with Dolt Beads</h3>
+            <p style="margin-top: 10px;">
+              Keep upstream Beads if your team depends on Dolt remote SQL push/pull replication across multiple machines, branch-level SQL cell merges, or interactive <code>$EDITOR</code> editing via <code>bd edit</code>. Bleeds focuses squarely on fast, rock-solid local SQLite and JSONL backups.
+            </p>
+          </article>
+        </div>
+
+        <article class="card" style="margin-top: 24px;">
+          <h3>Safe Migration &amp; Instant Rollback</h3>
+          <p style="margin-top: 8px; color: var(--muted);">
+            Bleeds never overwrites Dolt's <code>.beads/backup/</code> directory. It stores its own snapshots in gitignored <code>.beads/bleeds-backup/</code> and keeps your previous <code>bd</code> binary backed up at <code>~/.local/bin/bd-dolt</code> when installed with <code>--as-bd</code>.
+          </p>
+          <pre class="code-block" style="margin-top: 14px;"><code># Switch bd to Bleeds safely
+curl -fsSL https://bleeds.wynter.ai/install.sh | sh -s -- --as-bd
+
+# Roll back to Dolt bd anytime in one command
+ln -sf ~/.local/bin/bd-dolt ~/.local/bin/bd</code></pre>
+        </article>
+      </div>
+    </section>
+  </main>
+  <script defer src="https://wynter.ai/widgets/ecosystem.js"></script>
+  <wynter-ecosystem theme="dark"></wynter-ecosystem>
+  <footer class="site-footer">
+    <div class="wrap footer-row">
+      <a class="footer-brand" href="https://wynter.ai" target="_blank" rel="noopener noreferrer">
+        <img src="https://wynter.ai/assets/logo-c846ad1b.png" alt="Wynter.ai" width="76" height="22" loading="lazy" decoding="async" />
+        <span>Created by Wynter Jones</span>
+      </a>
+      <nav class="footer-links" aria-label="Footer">
+        <a href="/vs-beads/">vs Beads</a>
+        <a href="/docs/">Docs</a>
+        <a href="/agents/">For Agents</a>
+        <a href="/llms.txt">llms.txt</a>
+        <a href="/terms/">Terms</a>
+        <a href="/privacy/">Privacy</a>
+      </nav>
+    </div>
+  </footer>
+  <script defer src="/assets/bleeds-977d5d7697.js"></script>
+</body>
+</html>

@@ -1,0 +1,532 @@
+namespace bleeds
+
+priv fn remove_temp_best_effort(path: str) -> Option<str> needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.remove(path)?
+        .None
+    } catch {
+        e => .Some("$e")
+    }
+}
+
+pub fn map_db_err(e: bsqlite.Error) -> BeadsError {
+    BeadsError.Db { message: bsqlite.error_text(e) }
+}
+
+pub fn map_io_err(e: std.sys.IoError) -> BeadsError {
+    BeadsError.Io { message: "$e" }
+}
+
+pub fn now_rfc3339() -> str needs { std.sys.Clock } {
+    std.time.format_rfc3339(std.sys.Clock.wall())
+}
+
+pub fn lock_write(db_path: str) -> std.sys.Fs.Lock needs { std.sys.Fs, std.sys.Clock } fails { BeadsError } {
+    std.sys.Fs.lock_path_within(db_path, std.time.millis(5000), .Exclusive) catch { e => fail map_io_err(e) }
+}
+
+pub fn lock_read(db_path: str) -> std.sys.Fs.Lock needs { std.sys.Fs, std.sys.Clock } fails { BeadsError } {
+    std.sys.Fs.lock_path_within(db_path, std.time.millis(5000), .Shared) catch { e => fail map_io_err(e) }
+}
+
+pub linear struct ReadLockGuard {
+    priv inner: Option<std.sys.Fs.Lock>,
+}
+
+pub fn ReadLockGuard.release(move g: ReadLockGuard) needs { std.sys.Fs } {
+    let ReadLockGuard { inner } = move g
+    match move inner {
+        .Some(l) => l.release(),
+        .None => {},
+    }
+}
+
+pub fn lock_read_opt(db_path: str, readonly: bool) -> ReadLockGuard needs { std.sys.Fs, std.sys.Clock } fails { BeadsError } {
+    if readonly {
+        return ReadLockGuard { inner: .None }
+    }
+    let l = lock_read(db_path)?
+    ReadLockGuard { inner: .Some(l) }
+}
+
+pub fn matches_csv_value(csv: str, value: str) -> bool {
+    for part in csv.split(",") {
+        let c = part.trim()
+        if !c.is_empty() && c == value {
+            return true
+        }
+    }
+    false
+}
+
+pub fn normalize_defer_until(raw: str) -> str needs { std.sys.Clock } fails { BeadsError } {
+    let s = raw.trim()
+    if s.is_empty() {
+        return ""
+    }
+    let lo = ascii_lower_str(s)
+    if lo == "tomorrow" {
+        let ts = std.time.add(std.sys.Clock.wall(), std.time.seconds(86400)) catch {
+            std.Overflow { .. } => fail BeadsError.InvalidInput { message: "relative --defer overflow: $raw" }
+        }
+        return std.time.format_rfc3339(ts)
+    }
+    if s.starts_with("+") && s.len() >= 3 {
+        let unit = s.byte(s.len() - 1)
+        let num_str = s[1..(s.len() - 1)].clone()
+        let amt = std.num.parse_u64(num_str) catch {
+            _ => fail BeadsError.InvalidInput { message: "invalid relative --defer duration: $raw" }
+        }
+        let mult: i64 = if unit == 109 || unit == 77 {
+            60
+        } else if unit == 104 || unit == 72 {
+            3600
+        } else if unit == 100 || unit == 68 {
+            86400
+        } else if unit == 119 || unit == 87 {
+            604800
+        } else {
+            fail BeadsError.InvalidInput { message: "unsupported relative --defer unit (use m/h/d/w): $raw" }
+        }
+        let max_amt: u64 = (3153600000 / mult).to_u64()
+        if amt > max_amt {
+            fail BeadsError.InvalidInput { message: "relative --defer duration exceeds 100-year limit: $raw" }
+        }
+        let ts = std.time.add(std.sys.Clock.wall(), std.time.seconds(amt.to_i64() * mult)) catch {
+            std.Overflow { .. } => fail BeadsError.InvalidInput { message: "relative --defer overflow: $raw" }
+        }
+        return std.time.format_rfc3339(ts)
+    }
+    if s.len() == 10 && s.byte(4) == 45 && s.byte(7) == 45 {
+        let _ = std.time.parse_date(s) catch {
+            std.Malformed { .. } => fail BeadsError.InvalidInput { message: "invalid --defer date (expected YYYY-MM-DD, RFC3339, tomorrow, or +Nm/+Nh/+Nd/+Nw): $raw" }
+        }
+        return "${s}T00:00:00Z"
+    }
+    let _ = std.time.parse_rfc3339(s) catch {
+        std.Malformed { .. } => fail BeadsError.InvalidInput { message: "unsupported --defer timestamp (expected RFC3339, YYYY-MM-DD, tomorrow, or +Nm/+Nh/+Nd/+Nw): $raw" }
+    }
+    s
+}
+
+pub fn ensure_beads_gitignore(beads_dir: str) needs { std.sys.Fs } fails { BeadsError } {
+    if beads_dir.is_empty() || beads_dir == "." {
+        return
+    }
+    let gi = std.path.join(beads_dir, ".gitignore")
+    let rule_block = "*.db\n*.db-journal\n*.db-wal\n*.db-shm\n*.lock\n*.tmp\nbleeds-backup/\n"
+    if !(std.sys.Fs.exists(gi) ?? false) {
+        std.sys.Fs.write_atomic(gi, std.bytes.of_str(rule_block).view_of()) catch { e => fail map_io_err(e) }
+        return
+    }
+    let existing = std.sys.Fs.read_text(gi) catch {
+        std.sys.IoError { .. } => fail BeadsError.Io { message: "failed to read $gi" }
+        std.Malformed { .. } => fail BeadsError.InvalidInput { message: "invalid UTF-8 in $gi" }
+    }
+    if existing.contains("bleeds-backup/") {
+        return
+    }
+    let updated = existing.clone()
+    if !updated.is_empty() && !updated.ends_with("\n") {
+        updated.push("\n")
+    }
+    updated.push("# Bleeds local SQLite & backup\n")
+    updated.push(rule_block)
+    std.sys.Fs.write_atomic(gi, std.bytes.of_str(updated).view_of()) catch { e => fail map_io_err(e) }
+}
+
+pub fn rollback_if_open(mut db: bsqlite.Database) -> Option<str> needs { std.sys.Fs } {
+    if !db.is_in_transaction() {
+        return .None
+    }
+    try {
+        let _ = db.exec("ROLLBACK")?
+        .None
+    } catch {
+        e => .Some(bsqlite.error_text(e))
+    }
+}
+
+pub fn init_schema(mut db: bsqlite.Database) needs { std.sys.Fs } fails { BeadsError } {
+    let ddl = """
+CREATE TABLE IF NOT EXISTS meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS issues (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    description TEXT NOT NULL,
+    notes TEXT NOT NULL,
+    design TEXT NOT NULL,
+    acceptance_criteria TEXT NOT NULL,
+    status TEXT NOT NULL,
+    priority INTEGER NOT NULL,
+    issue_type TEXT NOT NULL,
+    assignee TEXT NOT NULL,
+    owner TEXT NOT NULL,
+    created_by TEXT NOT NULL,
+    defer_until TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    closed_at TEXT NOT NULL,
+    close_reason TEXT NOT NULL,
+    parent_id TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS deps (
+    issue_id TEXT NOT NULL,
+    depends_on_id TEXT NOT NULL,
+    dep_type TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (issue_id, depends_on_id, dep_type)
+);
+CREATE TABLE IF NOT EXISTS labels (
+    issue_id TEXT NOT NULL,
+    label TEXT NOT NULL,
+    PRIMARY KEY (issue_id, label)
+);
+CREATE TABLE IF NOT EXISTS comments (
+    id INTEGER PRIMARY KEY,
+    issue_id TEXT NOT NULL,
+    author TEXT NOT NULL,
+    body TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS memories (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS kv (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_issues_status ON issues(status);
+CREATE INDEX IF NOT EXISTS idx_deps_depends_on ON deps(depends_on_id);
+CREATE INDEX IF NOT EXISTS idx_labels_label ON labels(label);
+CREATE INDEX IF NOT EXISTS idx_comments_issue ON comments(issue_id);
+"""
+    let _ = db.exec(ddl) catch { e => fail map_db_err(e) }
+}
+
+pub fn cell_str(rs: bsqlite.RowSet, row: u64, col: u64) -> str {
+    match rs.cell(row, col) {
+        .Some(v) => v.as_str() ?? ""
+        .None => ""
+    }
+}
+
+pub fn cell_i64(rs: bsqlite.RowSet, row: u64, col: u64) -> i64 {
+    match rs.cell(row, col) {
+        .Some(v) => v.as_i64() ?? 0
+        .None => 0
+    }
+}
+
+// Preserve existing Beads prefix characters (`_`, `-`, letters, digits) so existing IDs stay consistent.
+pub fn sanitize_prefix(raw: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(24)
+    let n = raw.len()
+    let i: u64 = 0
+    while i < n && out.len() < 24 {
+        let b = raw.byte(i)
+        if (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 45 || b == 95 {
+            out.push_byte(b)
+        }
+        i += 1
+    }
+    let clean = out.to_str() ?? ""
+    while clean.starts_with("-") {
+        clean = clean[1..clean.len()].clone()
+    }
+    while clean.ends_with("-") {
+        clean = clean[0..(clean.len() - 1)].clone()
+    }
+    if clean.is_empty() { "bd" } else { clean }
+}
+
+pub fn infer_prefix_from_beads_dir(beads_dir: str) -> str needs { std.sys.Fs } {
+    // 1. Try .beads/backup/config.jsonl ("key":"issue_prefix","value":"...")
+    let cfg_jsonl = std.path.join(std.path.join(beads_dir, "backup"), "config.jsonl")
+    if (std.sys.Fs.exists(cfg_jsonl) ?? false) {
+        let txt_opt: Option<str> = try std.sys.Fs.read_text(cfg_jsonl)
+        if txt_opt is .Some(txt) {
+            for line in txt.lines() {
+                let trimmed = line.trim()
+                if trimmed.is_empty() { continue }
+                let raw = std.bytes.of_str(trimmed)
+                let cur = std.json.Cursor.new(raw.view_of())
+                let k = (cur.opt_str("key") catch { std.json.Bad { .. } => .None }) ?? ""
+                if k == "issue_prefix" {
+                    let v = (cur.opt_str("value") catch { std.json.Bad { .. } => .None }) ?? ""
+                    if !v.is_empty() {
+                        return sanitize_prefix(v)
+                    }
+                }
+            }
+        }
+    }
+    // 2. Try .beads/metadata.json ("dolt_database": "...")
+    let meta_json = std.path.join(beads_dir, "metadata.json")
+    if (std.sys.Fs.exists(meta_json) ?? false) {
+        let txt_opt: Option<str> = try std.sys.Fs.read_text(meta_json)
+        if txt_opt is .Some(txt) {
+            let raw = std.bytes.of_str(txt)
+            let cur = std.json.Cursor.new(raw.view_of())
+            let dbn = (cur.opt_str("dolt_database") catch { std.json.Bad { .. } => .None }) ?? ""
+            if !dbn.is_empty() {
+                return sanitize_prefix(dbn)
+            }
+        }
+    }
+    // 3. Fall back to parent directory name of .beads
+    let repo_dir = std.path.parent(beads_dir) catch { std.NotFound { .. } => "." }
+    let leaf = std.path.file_name_in(std.path.host_flavor(), repo_dir) catch { std.NotFound { .. } => "bd" }
+    let short_leaf = if leaf.len() > 8 { leaf[0..8].clone() } else { leaf }
+    sanitize_prefix(ascii_lower_str(short_leaf))
+}
+
+// Resolve a linked git worktree's `.git` file back to the main repository root (via `commondir`).
+priv fn resolve_git_worktree_main_root(dir: str) -> Option<str> needs { std.sys.Fs } {
+    let git_path = std.path.join(dir, ".git")
+    let st_opt: Option<std.sys.Stat> = try std.sys.Fs.stat(git_path)
+    let st = match st_opt {
+        .Some(s) => s,
+        .None => return .None,
+    }
+    if st.kind != .File {
+        return .None
+    }
+    let content_opt: Option<str> = try std.sys.Fs.read_text(git_path)
+    let content = match content_opt {
+        .Some(c) => c,
+        .None => return .None,
+    }
+    let gitdir_raw = ""
+    for line in content.lines() {
+        let t = line.trim()
+        if t.starts_with("gitdir:") {
+            gitdir_raw = t[7..t.len()].trim()
+            break
+        }
+    }
+    if gitdir_raw.is_empty() {
+        return .None
+    }
+    let gitdir = if std.path.is_abs_in(std.path.host_flavor(), gitdir_raw) {
+        gitdir_raw
+    } else {
+        std.path.normalize(std.path.join(dir, gitdir_raw))
+    }
+    let commondir_file = std.path.join(gitdir, "commondir")
+    let common_opt: Option<str> = try std.sys.Fs.read_text(commondir_file)
+    let common_rel = match common_opt {
+        .Some(c) => c.trim(),
+        .None => return .None,
+    }
+    if common_rel.is_empty() {
+        return .None
+    }
+    let common_git = if std.path.is_abs_in(std.path.host_flavor(), common_rel) {
+        common_rel
+    } else {
+        std.path.normalize(std.path.join(gitdir, common_rel))
+    }
+    let main_root = std.path.parent(common_git) catch { std.NotFound { .. } => return .None }
+    .Some(move main_root)
+}
+
+// Discover nearest `.beads/` walking up from CWD; for linked git worktrees, always share the main repo's `.beads/`.
+pub fn discover_beads_dir() -> Option<str> needs { std.sys.Fs } {
+    let start = std.path.resolve(".") catch { std.sys.IoError { .. } => "." }
+    if start != "." {
+        let cur = start
+        let depth: u64 = 0
+        while depth < 32 {
+            // Check git worktree redirect FIRST so linked worktrees share the main repo's DB!
+            if resolve_git_worktree_main_root(cur) is .Some(main_root) {
+                let main_beads = std.path.join(main_root, ".beads")
+                if (std.sys.Fs.exists(main_beads) ?? false) {
+                    return .Some(move main_beads)
+                }
+            }
+            let cand = std.path.join(cur, ".beads")
+            if (std.sys.Fs.exists(cand) ?? false) {
+                return .Some(move cand)
+            }
+            let par = std.path.parent(cur) catch { std.NotFound { .. } => break }
+            if par == cur || par.is_empty() {
+                break
+            }
+            cur = move par
+            depth += 1
+        }
+        return .None
+    }
+    if (std.sys.Fs.exists(".beads") ?? false) {
+        return .Some(".beads")
+    }
+    .None
+}
+
+priv struct BootstrapCand {
+    priv src: str,
+    priv max_updated: str,
+    priv count: u64,
+    priv tier: u64,
+}
+
+priv fn inspect_jsonl_candidate(issues_file: str, src_path: str, tier: u64) -> Option<BootstrapCand> needs { std.sys.Fs } fails { BeadsError } {
+    if !(std.sys.Fs.exists(issues_file) catch { e => fail map_io_err(e) }) {
+        return .None
+    }
+    let txt_opt: Option<str> = try std.sys.Fs.read_text(issues_file)
+    let .Some(txt) = txt_opt else {
+        return .Some(BootstrapCand { src: src_path.clone(), max_updated: "", count: 0, tier })
+    }
+    let count: u64 = 0
+    let max_u = ""
+    for line in txt.lines() {
+        let tr = line.trim()
+        if tr.is_empty() { continue }
+        count += 1
+        let cur = std.json.Cursor.new(std.bytes.of_str(tr).view_of())
+        let u_opt: Option<str> = (try cur.opt_str("updated_at")).ok() ?? .None
+        let u = u_opt ?? ""
+        if !u.is_empty() && u > max_u {
+            max_u = move u
+        }
+    }
+    if count == 0 {
+        return .None
+    }
+    .Some(BootstrapCand { src: src_path.clone(), max_updated: max_u, count, tier })
+}
+
+priv fn is_better_bootstrap(a: BootstrapCand, b: BootstrapCand) -> bool {
+    if a.max_updated != b.max_updated {
+        return a.max_updated > b.max_updated
+    }
+    if a.count != b.count {
+        return a.count > b.count
+    }
+    a.tier > b.tier
+}
+
+priv fn find_bootstrap_source(beads_dir: str) -> Option<str> needs { std.sys.Fs } fails { BeadsError } {
+    let bleeds_bdir = std.path.join(beads_dir, "bleeds-backup")
+    let backup_dir = std.path.join(beads_dir, "backup")
+    let root_issues = std.path.join(beads_dir, "issues.jsonl")
+
+    let cands: Vec<BootstrapCand> = []
+    if inspect_jsonl_candidate(std.path.join(bleeds_bdir, "issues.jsonl"), bleeds_bdir, 3)? is .Some(c1) {
+        cands.push(move c1)
+    }
+    if inspect_jsonl_candidate(std.path.join(backup_dir, "issues.jsonl"), backup_dir, 2)? is .Some(c2) {
+        cands.push(move c2)
+    }
+    if inspect_jsonl_candidate(root_issues, root_issues, 1)? is .Some(c3) {
+        cands.push(move c3)
+    }
+    if cands.is_empty() {
+        return .None
+    }
+    let best_idx: u64 = 0
+    let i: u64 = 1
+    while i < cands.len() {
+        if is_better_bootstrap(cands[i], cands[best_idx]) {
+            best_idx = i
+        }
+        i += 1
+    }
+    .Some(cands[best_idx].src.clone())
+}
+
+// Atomic, single-lock, crash-safe auto-bootstrap preferring bleeds-backup/ -> issues.jsonl -> legacy backup/.
+// NEVER writes when `readonly == true`. NEVER creates an empty DB from bare metadata without JSONL data.
+pub fn ensure_db_ready(db_path: str, readonly: bool) needs { std.sys.Fs, std.sys.Clock } fails { BeadsError } {
+    let exists = std.sys.Fs.exists(db_path) catch { e => fail map_io_err(e) }
+    if exists {
+        return
+    }
+    if readonly {
+        fail BeadsError.NotInitialized
+    }
+    let beads_dir = std.path.parent(db_path) catch { std.NotFound { .. } => "." }
+    let dir_exists = std.sys.Fs.exists(beads_dir) catch { e => fail map_io_err(e) }
+    if !dir_exists {
+        fail BeadsError.NotInitialized
+    }
+    let src_opt = find_bootstrap_source(beads_dir)?
+    let .Some(src) = src_opt else {
+        fail BeadsError.NotInitialized
+    }
+
+    // Hold ONE exclusive lock across existence re-check + temp-DB build + atomic rename.
+    let lock = lock_write(db_path)?
+    let res = try {
+        let already = std.sys.Fs.exists(db_path) catch { e => fail map_io_err(e) }
+        if !already {
+            let tmp_db = "$db_path.bootstrap.tmp"
+            if (std.sys.Fs.exists(tmp_db) ?? false) {
+                std.sys.Fs.remove(tmp_db) catch { e => fail map_io_err(e) }
+            }
+            let prefix = infer_prefix_from_beads_dir(beads_dir)
+            let now = now_rfc3339()
+
+            let db = bsqlite.Database.open_rw(tmp_db) catch { e => fail map_db_err(e) }
+            db.set_busy_timeout(std.time.millis(5000))
+            let build_res = try {
+                init_schema(mut db)?
+                let p1: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.text("prefix"), bsqlite.OwnedVal.text(prefix)]
+                let _ = db.exec_params("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", p1.view_of()) catch { e => fail map_db_err(e) }
+                let p2: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.text("created_at"), bsqlite.OwnedVal.text(now)]
+                let _ = db.exec_params("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", p2.view_of()) catch { e => fail map_db_err(e) }
+                let p3: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.text("schema_version"), bsqlite.OwnedVal.text("2")]
+                let _ = db.exec_params("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", p3.view_of()) catch { e => fail map_db_err(e) }
+                let _ = import_into_open_db(mut db, src, now)?
+            } catch {
+                e => {
+                    db.close()
+                    if (std.sys.Fs.exists(tmp_db) ?? false) {
+                        let _ = remove_temp_best_effort(tmp_db)
+                    }
+                    fail e
+                }
+            }
+            db.close()
+            let _ = build_res
+            std.sys.Fs.rename(tmp_db, db_path) catch { e => fail map_io_err(e) }
+            ensure_beads_gitignore(beads_dir)?
+        }
+    } catch {
+        e => {
+            lock.release()
+            fail e
+        }
+    }
+    lock.release()
+    let _ = res
+}
+
+pub fn open_existing_db(db_path: str) -> bsqlite.Database needs { std.sys.Fs } fails { BeadsError } {
+    let exists = std.sys.Fs.exists(db_path) catch { e => fail map_io_err(e) }
+    if !exists {
+        fail BeadsError.NotInitialized
+    }
+    let db = bsqlite.Database.open_rw(db_path) catch { e => fail map_db_err(e) }
+    db.set_busy_timeout(std.time.millis(5000))
+    db
+}
+
+pub fn open_existing_ro(db_path: str) -> bsqlite.Database needs { std.sys.Fs } fails { BeadsError } {
+    let exists = std.sys.Fs.exists(db_path) catch { e => fail map_io_err(e) }
+    if !exists {
+        fail BeadsError.NotInitialized
+    }
+    let db = bsqlite.Database.open(db_path) catch { e => fail map_db_err(e) }
+    db.set_busy_timeout(std.time.millis(5000))
+    db
+}

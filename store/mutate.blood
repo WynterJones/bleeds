@@ -1,0 +1,647 @@
+namespace bleeds
+
+pub fn store_claim(db_path: str, raw_id: str, actor: str) -> Issue needs { std.sys.Fs, std.sys.Clock } fails { BeadsError } {
+    let clean_actor = actor.trim()
+    if clean_actor.is_empty() {
+        fail BeadsError.InvalidInput { message: "assignee/actor is required for claim" }
+    }
+    ensure_db_ready(db_path, false)?
+    let now = now_rfc3339()
+    let lock = lock_write(db_path)?
+    let out = try {
+        let db = open_existing_db(db_path)?
+        let res = try {
+            let _ = db.exec("BEGIN IMMEDIATE") catch { e => fail map_db_err(e) }
+            let inner = try {
+                let id = resolve_issue_id_in_db(mut db, raw_id)?
+                let cur = load_issue_by_id_in_db(mut db, id)?
+                if is_closed_status(cur.status) {
+                    fail BeadsError.AlreadyClosed { id: id.clone() }
+                }
+                if cur.status == "in_progress" && !cur.assignee.is_empty() && cur.assignee != clean_actor {
+                    fail BeadsError.AlreadyClaimed { id: id.clone(), by: cur.assignee }
+                }
+                let upd: Vec<bsqlite.OwnedVal> = [
+                    bsqlite.OwnedVal.text("in_progress"),
+                    bsqlite.OwnedVal.text(clean_actor),
+                    bsqlite.OwnedVal.text(now),
+                    bsqlite.OwnedVal.text(id),
+                ]
+                let _ = db.exec_params(
+                    "UPDATE issues SET status = ?, assignee = ?, updated_at = ? WHERE id = ?",
+                    upd.view_of(),
+                ) catch { e => fail map_db_err(e) }
+                let updated = load_issue_by_id_in_db(mut db, id)?
+                let _ = db.exec("COMMIT") catch { e => fail map_db_err(e) }
+                updated
+            } catch {
+                e => {
+                    let _ = rollback_if_open(mut db)
+                    fail e
+                }
+            }
+            inner
+        } catch {
+            e => {
+                db.close()
+                fail e
+            }
+        }
+        db.close()
+        res
+    } catch {
+        e => {
+            lock.release()
+            fail e
+        }
+    }
+    lock.release()
+    out
+}
+
+pub struct UpdateParams {
+    pub claim_actor: Option<str>,
+    pub status: Option<str>,
+    pub issue_type: Option<str>,
+    pub priority: Option<i64>,
+    pub assignee: Option<str>,
+    pub title: Option<str>,
+    pub description: Option<str>,
+    pub notes: Option<str>,
+    pub append_notes: Option<str>,
+    pub design: Option<str>,
+    pub acceptance_criteria: Option<str>,
+    pub parent_id: Option<str>,
+    pub defer_until: Option<str>,
+    pub set_labels: Option<Vec<str>>,
+    pub add_labels: Vec<str>,
+    pub remove_labels: Vec<str>,
+}
+
+pub fn store_update_many(db_path: str, ids: [str], params: UpdateParams) -> Vec<Issue> needs { std.sys.Fs, std.sys.Clock } fails { BeadsError } {
+    if ids.is_empty() {
+        fail BeadsError.InvalidInput { message: "update requires at least one issue id" }
+    }
+    if params.status is .Some(st) {
+        if !is_valid_status(st) {
+            fail BeadsError.InvalidInput { message: "invalid status: $st" }
+        }
+    }
+    if params.issue_type is .Some(it) {
+        if !is_valid_type(it) {
+            fail BeadsError.InvalidInput { message: "invalid issue type: $it" }
+        }
+    }
+    if params.priority is .Some(pr) {
+        if pr < 0 || pr > 4 {
+            fail BeadsError.InvalidInput { message: "priority must be 0..4" }
+        }
+    }
+    ensure_db_ready(db_path, false)?
+    let now = now_rfc3339()
+    let lock = lock_write(db_path)?
+    let out = try {
+        let db = open_existing_db(db_path)?
+        let res = try {
+            let _ = db.exec("BEGIN IMMEDIATE") catch { e => fail map_db_err(e) }
+            let inner = try {
+                let updated_list: Vec<Issue> = []
+                for raw_id in ids {
+                    let id = resolve_issue_id_in_db(mut db, raw_id)?
+                    let cur = load_issue_by_id_in_db(mut db, id)?
+                    let next_status = match params.status { .Some(s) => s.clone(), .None => cur.status.clone() }
+                    let next_assignee = match params.assignee { .Some(a) => a.clone(), .None => cur.assignee.clone() }
+
+                    if params.claim_actor is .Some(actor) {
+                        if is_closed_status(cur.status) {
+                            fail BeadsError.AlreadyClosed { id: id.clone() }
+                        }
+                        if cur.status == "in_progress" && !cur.assignee.is_empty() && cur.assignee != actor {
+                            fail BeadsError.AlreadyClaimed { id: id.clone(), by: cur.assignee }
+                        }
+                        next_status = "in_progress"
+                        if params.assignee.is_none() {
+                            next_assignee = actor.clone()
+                        }
+                    }
+
+                    let next_type = match params.issue_type { .Some(t) => t.clone(), .None => cur.issue_type }
+                    let next_priority = params.priority ?? cur.priority
+                    let next_title = match params.title { .Some(t) => t.clone(), .None => cur.title }
+                    let next_desc = match params.description { .Some(d) => d.clone(), .None => cur.description }
+                    let base_notes = match params.notes { .Some(n) => n.clone(), .None => cur.notes }
+                    let next_notes = match params.append_notes {
+                        .Some(extra) => if base_notes.is_empty() { extra.clone() } else { "$base_notes\n$extra" },
+                        .None => base_notes,
+                    }
+                    let next_design = match params.design { .Some(g) => g.clone(), .None => cur.design }
+                    let next_accept = match params.acceptance_criteria { .Some(ac) => ac.clone(), .None => cur.acceptance_criteria }
+                    let next_defer = match params.defer_until { .Some(df) => normalize_defer_until(df)?, .None => cur.defer_until }
+                    let next_parent = match params.parent_id {
+                        .Some(p) => if p.is_empty() { "" } else { resolve_issue_id_in_db(mut db, p)? },
+                        .None => cur.parent_id,
+                    }
+                    if next_parent == id {
+                        fail BeadsError.SelfDependency { id: id.clone() }
+                    }
+                    if !next_parent.is_empty() && next_parent != cur.parent_id {
+                        let all_deps_chk = load_all_deps_in_db(mut db)?
+                        let all_issues_chk = load_all_issues_in_db(mut db, all_deps_chk.view_of())?
+                        let desc_of_id = collect_descendants(id, all_issues_chk.view_of(), all_deps_chk.view_of())
+                        if desc_of_id.contains(next_parent) {
+                            fail BeadsError.CycleDetected { from_id: id.clone(), to_id: next_parent.clone() }
+                        }
+                    }
+                    let closed_at_val = if is_closed_status(next_status) {
+                        if cur.closed_at.is_empty() { now } else { cur.closed_at }
+                    } else {
+                        ""
+                    }
+                    let close_reason_val = if is_closed_status(next_status) { cur.close_reason } else { "" }
+
+                    let upd: Vec<bsqlite.OwnedVal> = [
+                        bsqlite.OwnedVal.text(next_title),
+                        bsqlite.OwnedVal.text(next_desc),
+                        bsqlite.OwnedVal.text(next_notes),
+                        bsqlite.OwnedVal.text(next_design),
+                        bsqlite.OwnedVal.text(next_accept),
+                        bsqlite.OwnedVal.text(next_status),
+                        bsqlite.OwnedVal.Int(next_priority),
+                        bsqlite.OwnedVal.text(next_type),
+                        bsqlite.OwnedVal.text(next_assignee),
+                        bsqlite.OwnedVal.text(next_defer),
+                        bsqlite.OwnedVal.text(now),
+                        bsqlite.OwnedVal.text(closed_at_val),
+                        bsqlite.OwnedVal.text(close_reason_val),
+                        bsqlite.OwnedVal.text(next_parent),
+                        bsqlite.OwnedVal.text(id),
+                    ]
+                    let _ = db.exec_params(
+                        "UPDATE issues SET title = ?, description = ?, notes = ?, design = ?, acceptance_criteria = ?, status = ?, priority = ?, issue_type = ?, assignee = ?, defer_until = ?, updated_at = ?, closed_at = ?, close_reason = ?, parent_id = ? WHERE id = ?",
+                        upd.view_of(),
+                    ) catch { e => fail map_db_err(e) }
+
+                    if params.parent_id is .Some(_) {
+                        let del_p: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.text(id)]
+                        let _ = db.exec_params("DELETE FROM deps WHERE issue_id = ? AND dep_type = 'parent-child'", del_p.view_of()) catch { e => fail map_db_err(e) }
+                        if !next_parent.is_empty() {
+                            let dp: Vec<bsqlite.OwnedVal> = [
+                                bsqlite.OwnedVal.text(id),
+                                bsqlite.OwnedVal.text(next_parent),
+                                bsqlite.OwnedVal.text("parent-child"),
+                                bsqlite.OwnedVal.text(now),
+                            ]
+                            let _ = db.exec_params("INSERT OR IGNORE INTO deps (issue_id, depends_on_id, dep_type, created_at) VALUES (?, ?, ?, ?)", dp.view_of()) catch { e => fail map_db_err(e) }
+                        }
+                    }
+
+                    if params.set_labels is .Some(lbls) {
+                        let del_l: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.text(id)]
+                        let _ = db.exec_params("DELETE FROM labels WHERE issue_id = ?", del_l.view_of()) catch { e => fail map_db_err(e) }
+                        let k: u64 = 0
+                        while k < lbls.len() {
+                            let cl = lbls[k].trim()
+                            if !cl.is_empty() {
+                                let lp: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.text(id), bsqlite.OwnedVal.text(cl)]
+                                let _ = db.exec_params("INSERT OR IGNORE INTO labels (issue_id, label) VALUES (?, ?)", lp.view_of()) catch { e => fail map_db_err(e) }
+                            }
+                            k += 1
+                        }
+                    }
+                    for lbl in params.add_labels {
+                        let cl = lbl.trim()
+                        if !cl.is_empty() {
+                            let lp: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.text(id), bsqlite.OwnedVal.text(cl)]
+                            let _ = db.exec_params("INSERT OR IGNORE INTO labels (issue_id, label) VALUES (?, ?)", lp.view_of()) catch { e => fail map_db_err(e) }
+                        }
+                    }
+                    for lbl in params.remove_labels {
+                        let cl = lbl.trim()
+                        if !cl.is_empty() {
+                            let lp: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.text(id), bsqlite.OwnedVal.text(cl)]
+                            let _ = db.exec_params("DELETE FROM labels WHERE issue_id = ? AND label = ?", lp.view_of()) catch { e => fail map_db_err(e) }
+                        }
+                    }
+
+                    updated_list.push(load_issue_by_id_in_db(mut db, id)?)
+                }
+                let _ = db.exec("COMMIT") catch { e => fail map_db_err(e) }
+                updated_list
+            } catch {
+                e => {
+                    let _ = rollback_if_open(mut db)
+                    fail e
+                }
+            }
+            inner
+        } catch {
+            e => {
+                db.close()
+                fail e
+            }
+        }
+        db.close()
+        res
+    } catch {
+        e => {
+            lock.release()
+            fail e
+        }
+    }
+    lock.release()
+    out
+}
+
+pub fn store_close_many(db_path: str, ids: [str], reason: str) -> Vec<Issue> needs { std.sys.Fs, std.sys.Clock } fails { BeadsError } {
+    if ids.is_empty() {
+        fail BeadsError.InvalidInput { message: "close requires at least one issue id" }
+    }
+    ensure_db_ready(db_path, false)?
+    let now = now_rfc3339()
+    let clean_reason = if reason.trim().is_empty() { "Closed" } else { reason.trim() }
+    let lock = lock_write(db_path)?
+    let out = try {
+        let db = open_existing_db(db_path)?
+        let res = try {
+            let _ = db.exec("BEGIN IMMEDIATE") catch { e => fail map_db_err(e) }
+            let inner = try {
+                let closed_list: Vec<Issue> = []
+                for raw_id in ids {
+                    let id = resolve_issue_id_in_db(mut db, raw_id)?
+                    let upd: Vec<bsqlite.OwnedVal> = [
+                        bsqlite.OwnedVal.text("closed"),
+                        bsqlite.OwnedVal.text(now),
+                        bsqlite.OwnedVal.text(now),
+                        bsqlite.OwnedVal.text(clean_reason),
+                        bsqlite.OwnedVal.text(id),
+                    ]
+                    let _ = db.exec_params(
+                        "UPDATE issues SET status = ?, updated_at = ?, closed_at = ?, close_reason = ? WHERE id = ?",
+                        upd.view_of(),
+                    ) catch { e => fail map_db_err(e) }
+                    closed_list.push(load_issue_by_id_in_db(mut db, id)?)
+                }
+                let _ = db.exec("COMMIT") catch { e => fail map_db_err(e) }
+                closed_list
+            } catch {
+                e => {
+                    let _ = rollback_if_open(mut db)
+                    fail e
+                }
+            }
+            inner
+        } catch {
+            e => {
+                db.close()
+                fail e
+            }
+        }
+        db.close()
+        res
+    } catch {
+        e => {
+            lock.release()
+            fail e
+        }
+    }
+    lock.release()
+    out
+}
+
+pub fn store_reopen_many(db_path: str, ids: [str]) -> Vec<Issue> needs { std.sys.Fs, std.sys.Clock } fails { BeadsError } {
+    if ids.is_empty() {
+        fail BeadsError.InvalidInput { message: "reopen requires at least one issue id" }
+    }
+    ensure_db_ready(db_path, false)?
+    let now = now_rfc3339()
+    let lock = lock_write(db_path)?
+    let out = try {
+        let db = open_existing_db(db_path)?
+        let res = try {
+            let _ = db.exec("BEGIN IMMEDIATE") catch { e => fail map_db_err(e) }
+            let inner = try {
+                let reopened: Vec<Issue> = []
+                for raw_id in ids {
+                    let id = resolve_issue_id_in_db(mut db, raw_id)?
+                    let upd: Vec<bsqlite.OwnedVal> = [
+                        bsqlite.OwnedVal.text("open"),
+                        bsqlite.OwnedVal.text(now),
+                        bsqlite.OwnedVal.text(""),
+                        bsqlite.OwnedVal.text(""),
+                        bsqlite.OwnedVal.text(id),
+                    ]
+                    let _ = db.exec_params(
+                        "UPDATE issues SET status = ?, updated_at = ?, closed_at = ?, close_reason = ? WHERE id = ?",
+                        upd.view_of(),
+                    ) catch { e => fail map_db_err(e) }
+                    reopened.push(load_issue_by_id_in_db(mut db, id)?)
+                }
+                let _ = db.exec("COMMIT") catch { e => fail map_db_err(e) }
+                reopened
+            } catch {
+                e => {
+                    let _ = rollback_if_open(mut db)
+                    fail e
+                }
+            }
+            inner
+        } catch {
+            e => {
+                db.close()
+                fail e
+            }
+        }
+        db.close()
+        res
+    } catch {
+        e => {
+            lock.release()
+            fail e
+        }
+    }
+    lock.release()
+    out
+}
+
+@derive(Copy)
+pub struct DeleteOpts {
+    pub force: bool,
+    pub readonly: bool,
+}
+
+// Requires EXACT issue IDs (no partial matching on destructive delete).
+// Without `force`, previews and refuses if other issues depend on any target (allowed under --readonly).
+pub fn store_delete_many(db_path: str, ids: [str], opts: DeleteOpts) -> DeleteReport needs { std.sys.Fs, std.sys.Clock } fails { BeadsError } {
+    let force = opts.force
+    let readonly = opts.readonly
+    if ids.is_empty() {
+        fail BeadsError.InvalidInput { message: "delete requires at least one exact issue id" }
+    }
+    ensure_db_ready(db_path, !force || readonly)?
+    if !force {
+        let guard = lock_read_opt(db_path, readonly)?
+        let out = try {
+            let db = open_existing_ro(db_path)?
+            let res = try {
+                let exact_ids: Vec<str> = []
+                let id_set: Set<str> = Set.new()
+                for raw_id in ids {
+                    let id = raw_id.trim()
+                    if id.is_empty() {
+                        fail BeadsError.InvalidInput { message: "issue id cannot be empty" }
+                    }
+                    if !issue_exists_in_db(mut db, id)? {
+                        fail BeadsError.NotFound { id }
+                    }
+                    if !id_set.contains(id) {
+                        id_set.insert(id.clone())
+                        exact_ids.push(move id)
+                    }
+                }
+                let deps = load_all_deps_in_db(mut db)?
+                for id in exact_ids {
+                    let dep_count: u64 = 0
+                    for d in deps {
+                        if d.depends_on_id == id && !id_set.contains(d.issue_id) {
+                            dep_count += 1
+                        }
+                    }
+                    if dep_count > 0 {
+                        fail BeadsError.HasDependents { id: id.clone(), count: dep_count }
+                    }
+                }
+                DeleteReport { dry_run: true, deleted: 0, ids: exact_ids }
+            } catch {
+                e => {
+                    db.close()
+                    fail e
+                }
+            }
+            db.close()
+            res
+        } catch {
+            e => {
+                guard.release()
+                fail e
+            }
+        }
+        guard.release()
+        return out
+    }
+
+    let lock = lock_write(db_path)?
+    let out = try {
+        let db = open_existing_db(db_path)?
+        let res = try {
+            let exact_ids: Vec<str> = []
+            let id_set: Set<str> = Set.new()
+            for raw_id in ids {
+                let id = raw_id.trim()
+                if id.is_empty() {
+                    fail BeadsError.InvalidInput { message: "issue id cannot be empty" }
+                }
+                if !issue_exists_in_db(mut db, id)? {
+                    fail BeadsError.NotFound { id }
+                }
+                if !id_set.contains(id) {
+                    id_set.insert(id.clone())
+                    exact_ids.push(move id)
+                }
+            }
+            let _ = db.exec("BEGIN IMMEDIATE") catch { e => fail map_db_err(e) }
+            let inner = try {
+                let deleted: u64 = 0
+                for id in exact_ids {
+                    let p1: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.text(id)]
+                    let p2: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.text(id), bsqlite.OwnedVal.text(id)]
+                    let _ = db.exec_params("UPDATE issues SET parent_id = '' WHERE parent_id = ?", p1.view_of()) catch { e => fail map_db_err(e) }
+                    let _ = db.exec_params("DELETE FROM deps WHERE issue_id = ? OR depends_on_id = ?", p2.view_of()) catch { e => fail map_db_err(e) }
+                    let _ = db.exec_params("DELETE FROM labels WHERE issue_id = ?", p1.view_of()) catch { e => fail map_db_err(e) }
+                    let _ = db.exec_params("DELETE FROM comments WHERE issue_id = ?", p1.view_of()) catch { e => fail map_db_err(e) }
+                    let n = db.exec_params("DELETE FROM issues WHERE id = ?", p1.view_of()) catch { e => fail map_db_err(e) }
+                    if n > 0 { deleted += n.to_u64() }
+                }
+                let _ = db.exec("COMMIT") catch { e => fail map_db_err(e) }
+                DeleteReport { dry_run: false, deleted, ids: exact_ids }
+            } catch {
+                e => {
+                    let _ = rollback_if_open(mut db)
+                    fail e
+                }
+            }
+            inner
+        } catch {
+            e => {
+                db.close()
+                fail e
+            }
+        }
+        db.close()
+        res
+    } catch {
+        e => {
+            lock.release()
+            fail e
+        }
+    }
+    lock.release()
+    out
+}
+
+pub struct DepParams {
+    pub issue_id: str,
+    pub blocker_id: str,
+    pub dep_type: str,
+}
+
+pub fn store_dep_add(db_path: str, params: DepParams) -> Dep needs { std.sys.Fs, std.sys.Clock } fails { BeadsError } {
+    let dep_type = params.dep_type
+    if !is_valid_dep_type(dep_type) {
+        fail BeadsError.InvalidInput { message: "invalid dep type: $dep_type" }
+    }
+    ensure_db_ready(db_path, false)?
+    let now = now_rfc3339()
+    let lock = lock_write(db_path)?
+    let out = try {
+        let db = open_existing_db(db_path)?
+        let res = try {
+            let _ = db.exec("BEGIN IMMEDIATE") catch { e => fail map_db_err(e) }
+            let inner = try {
+                let issue_id = resolve_issue_id_in_db(mut db, params.issue_id)?
+                let blocker_id = resolve_issue_id_in_db(mut db, params.blocker_id)?
+                if issue_id == blocker_id {
+                    fail BeadsError.SelfDependency { id: issue_id.clone() }
+                }
+                if dep_type == "blocks" {
+                    let deps = load_all_deps_in_db(mut db)?
+                    if would_create_cycle(deps.view_of(), issue_id, blocker_id) {
+                        fail BeadsError.CycleDetected { from_id: issue_id.clone(), to_id: blocker_id.clone() }
+                    }
+                }
+                let dp: Vec<bsqlite.OwnedVal> = [
+                    bsqlite.OwnedVal.text(issue_id),
+                    bsqlite.OwnedVal.text(blocker_id),
+                    bsqlite.OwnedVal.text(dep_type),
+                    bsqlite.OwnedVal.text(now),
+                ]
+                let _ = db.exec_params(
+                    "INSERT OR IGNORE INTO deps (issue_id, depends_on_id, dep_type, created_at) VALUES (?, ?, ?, ?)",
+                    dp.view_of(),
+                ) catch { e => fail map_db_err(e) }
+                if dep_type == "parent-child" {
+                    let up: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.text(blocker_id), bsqlite.OwnedVal.text(issue_id)]
+                    let _ = db.exec_params("UPDATE issues SET parent_id = ? WHERE id = ? AND parent_id = ''", up.view_of()) catch { e => fail map_db_err(e) }
+                }
+                let _ = db.exec("COMMIT") catch { e => fail map_db_err(e) }
+                Dep {
+                    issue_id: move issue_id,
+                    depends_on_id: move blocker_id,
+                    dep_type: dep_type.clone(),
+                    created_at: now,
+                }
+            } catch {
+                e => {
+                    let _ = rollback_if_open(mut db)
+                    fail e
+                }
+            }
+            inner
+        } catch {
+            e => {
+                db.close()
+                fail e
+            }
+        }
+        db.close()
+        res
+    } catch {
+        e => {
+            lock.release()
+            fail e
+        }
+    }
+    lock.release()
+    out
+}
+
+pub fn store_dep_rm(db_path: str, raw_issue_id: str, raw_blocker_id: str) -> u64 needs { std.sys.Fs, std.sys.Clock } fails { BeadsError } {
+    ensure_db_ready(db_path, false)?
+    let lock = lock_write(db_path)?
+    let out = try {
+        let db = open_existing_db(db_path)?
+        let res = try {
+            let issue_id = resolve_issue_id_in_db(mut db, raw_issue_id)?
+            let blocker_id = resolve_issue_id_in_db(mut db, raw_blocker_id)?
+            let dp: Vec<bsqlite.OwnedVal> = [
+                bsqlite.OwnedVal.text(issue_id),
+                bsqlite.OwnedVal.text(blocker_id),
+            ]
+            let n = db.exec_params("DELETE FROM deps WHERE issue_id = ? AND depends_on_id = ?", dp.view_of()) catch { e => fail map_db_err(e) }
+            let _ = db.exec_params("UPDATE issues SET parent_id = '' WHERE id = ? AND parent_id = ?", dp.view_of()) catch { e => fail map_db_err(e) }
+            if n <= 0 {
+                fail BeadsError.NotFound { id: "dependency $issue_id -> $blocker_id" }
+            }
+            n.to_u64()
+        } catch {
+            e => {
+                db.close()
+                fail e
+            }
+        }
+        db.close()
+        res
+    } catch {
+        e => {
+            lock.release()
+            fail e
+        }
+    }
+    lock.release()
+    out
+}
+
+pub fn store_dep_list(db_path: str, raw_id: str, direction: str, readonly: bool) -> Vec<DepIssueItem> needs { std.sys.Fs, std.sys.Clock } fails { BeadsError } {
+    ensure_db_ready(db_path, readonly)?
+    let guard = lock_read_opt(db_path, readonly)?
+    let out = try {
+        let db = open_existing_ro(db_path)?
+        let res = try {
+            let id = resolve_issue_id_in_db(mut db, raw_id)?
+            let deps = load_all_deps_in_db(mut db)?
+            let all = load_all_issues_in_db(mut db, deps.view_of())?
+            let by_id: Map<str, Issue> = Map.new()
+            for it in all {
+                by_id.insert(it.id.clone(), it.clone())
+            }
+            let dir = if direction.is_empty() { "down" } else { ascii_lower_str(direction) }
+            let listed: Vec<DepIssueItem> = []
+            for d in deps {
+                if (dir == "down" || dir == "both") && d.issue_id == id {
+                    if by_id.lookup(d.depends_on_id) is .Some(target_it) {
+                        listed.push(DepIssueItem { issue: target_it, dependency_type: d.dep_type.clone() })
+                    }
+                }
+                if (dir == "up" || dir == "both") && d.depends_on_id == id {
+                    if by_id.lookup(d.issue_id) is .Some(src_it) {
+                        listed.push(DepIssueItem { issue: src_it, dependency_type: d.dep_type.clone() })
+                    }
+                }
+            }
+            listed
+        } catch {
+            e => {
+                db.close()
+                fail e
+            }
+        }
+        db.close()
+        res
+    } catch {
+        e => {
+            guard.release()
+            fail e
+        }
+    }
+    guard.release()
+    out
+}

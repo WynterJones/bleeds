@@ -1,0 +1,442 @@
+namespace bleeds
+
+@derive(std.Eq, std.Show)
+pub enum BeadsError {
+    NotInitialized,
+    ReadOnly { op: str },
+    NotFound { id: str },
+    AlreadyClaimed { id: str, by: str },
+    AlreadyClosed { id: str },
+    HasDependents { id: str, count: u64 },
+    CycleDetected { from_id: str, to_id: str },
+    SelfDependency { id: str },
+    InvalidInput { message: str },
+    Db { message: str },
+    Io { message: str },
+}
+
+pub fn format_error(e: BeadsError) -> str {
+    match e {
+        .NotInitialized => "bleeds is not initialized in this repository (run `bleeds init` or migrate existing `.beads` data)"
+        .ReadOnly { op } => "operation '$op' refused in --readonly mode"
+        .NotFound { id } => "not found: $id"
+        .AlreadyClaimed { id, by } => "issue $id is already claimed by $by"
+        .AlreadyClosed { id } => "issue $id is already closed"
+        .HasDependents { id, count } => "refusing to delete $id: $count other issue(s) depend on it (pass --force to override)"
+        .CycleDetected { from_id, to_id } => "dependency cycle rejected: $from_id -> $to_id"
+        .SelfDependency { id } => "issue cannot depend on itself: $id"
+        .InvalidInput { message } => "invalid input: $message"
+        .Db { message } => "database error: $message"
+        .Io { message } => "io error: $message"
+    }
+}
+
+@derive(std.Eq, std.Json)
+pub struct Issue {
+    pub id: str,
+    pub title: str,
+    pub description: str,
+    pub notes: str,
+    pub design: str,
+    pub acceptance_criteria: str,
+    pub status: str,
+    pub priority: i64,
+    pub issue_type: str,
+    pub assignee: str,
+    pub owner: str,
+    pub created_by: str,
+    pub defer_until: str,
+    pub created_at: str,
+    pub updated_at: str,
+    pub closed_at: str,
+    pub close_reason: str,
+    pub parent: str,
+    pub parent_id: str,
+    pub dependency_count: u64,
+    pub dependent_count: u64,
+    pub comment_count: u64,
+}
+
+@derive(std.Eq, std.Json)
+pub struct Dep {
+    pub issue_id: str,
+    pub depends_on_id: str,
+    pub dep_type: str,
+    pub created_at: str,
+}
+
+@derive(std.Eq)
+pub struct DepIssueItem {
+    pub issue: Issue,
+    pub dependency_type: str,
+}
+
+@derive(std.Eq, std.Json)
+pub struct Comment {
+    pub id: i64,
+    pub issue_id: str,
+    pub author: str,
+    pub body: str,
+    pub created_at: str,
+}
+
+@derive(std.Eq, std.Json)
+pub struct Memory {
+    pub key: str,
+    pub value: str,
+    pub created_at: str,
+    pub updated_at: str,
+}
+
+@derive(std.Eq, std.Json)
+pub struct KvEntry {
+    pub key: str,
+    pub value: str,
+    pub updated_at: str,
+}
+
+@derive(std.Eq, std.Json)
+pub struct LabelCount {
+    pub label: str,
+    pub count: u64,
+}
+
+@derive(Copy, std.Eq, std.Json)
+pub struct CountResult {
+    pub count: u64,
+}
+
+@derive(std.Eq, std.Json)
+pub struct CountGroup {
+    pub group: str,
+    pub count: u64,
+}
+
+@derive(std.Eq, std.Json)
+pub struct CountGroupedResult {
+    pub total: u64,
+    pub groups: Vec<CountGroup>,
+}
+
+@derive(std.Eq, std.Json)
+pub struct WhereReport {
+    pub path: str,
+    pub prefix: str,
+    pub database_path: str,
+}
+
+@derive(std.Eq, std.Json)
+pub struct StatusSummary {
+    pub total_issues: u64,
+    pub open_issues: u64,
+    pub in_progress_issues: u64,
+    pub closed_issues: u64,
+    pub blocked_issues: u64,
+    pub deferred_issues: u64,
+    pub ready_issues: u64,
+    pub pinned_issues: u64,
+    pub epics_eligible_for_closure: u64,
+    pub average_lead_time_hours: u64,
+}
+
+@derive(std.Eq, std.Json)
+pub struct StatusOutput {
+    pub summary: StatusSummary,
+}
+
+@derive(std.Eq, std.Json)
+pub struct LaneMeta {
+    pub lane: str,
+    pub paths: Vec<str>,
+}
+
+@derive(std.Eq, std.Json)
+pub struct LaneGroup {
+    pub id: str,
+    pub title: str,
+    pub lane: str,
+    pub paths: Vec<str>,
+}
+
+@derive(std.Eq, std.Json)
+pub struct LaneOverlap {
+    pub a_id: str,
+    pub b_id: str,
+    pub path_a: str,
+    pub path_b: str,
+}
+
+@derive(std.Eq, std.Json)
+pub struct LaneReport {
+    pub mode: str,
+    pub parallel_safe_count: u64,
+    pub parallel_safe_groups: Vec<LaneGroup>,
+    pub overlaps: Vec<LaneOverlap>,
+    pub unscoped_ids: Vec<str>,
+    pub recommendation: str,
+}
+
+@derive(std.Eq, std.Json)
+pub struct ReadyOutput {
+    pub summary: StatusSummary,
+    pub ready: Vec<Issue>,
+    pub lanes: LaneReport,
+}
+
+@derive(std.Eq)
+pub struct ShowDetail {
+    pub issue: Issue,
+    pub labels: Vec<str>,
+    pub dependencies: Vec<Dep>,
+    pub dependents: Vec<Dep>,
+    pub dep_issues: Vec<DepIssueItem>,
+    pub dependent_issues: Vec<DepIssueItem>,
+    pub comments: Vec<Comment>,
+}
+
+@derive(Copy, std.Eq, std.Json)
+pub struct ImportReport {
+    pub issues_imported: u64,
+    pub deps_imported: u64,
+    pub labels_imported: u64,
+    pub comments_imported: u64,
+    pub memories_imported: u64,
+    pub kv_imported: u64,
+}
+
+@derive(std.Eq, std.Json)
+pub struct InitReport {
+    pub initialized: bool,
+    pub created: bool,
+    pub beads_dir: str,
+    pub db_path: str,
+    pub prefix: str,
+}
+
+@derive(std.Eq, std.Json)
+pub struct DeleteReport {
+    pub dry_run: bool,
+    pub deleted: u64,
+    pub ids: Vec<str>,
+}
+
+@derive(std.Eq, std.Json)
+pub struct DoctorReport {
+    pub ok: bool,
+    pub total_issues: u64,
+    pub total_deps: u64,
+    pub has_cycle: bool,
+    pub orphan_deps: u64,
+    pub findings: Vec<str>,
+}
+
+@derive(std.Eq, std.Json)
+pub struct ErrorOutput {
+    pub error: str,
+}
+
+@derive(std.Eq, std.Json)
+pub struct LabelMutationOutput {
+    pub label: str,
+    pub affected: u64,
+}
+
+@derive(std.Eq, std.Json)
+pub struct GraphOutput {
+    pub nodes: Vec<Issue>,
+    pub edges: Vec<Dep>,
+}
+
+@derive(std.Eq, std.Json)
+pub struct BackupStatusOutput {
+    pub backup_dir: str,
+    pub exists: bool,
+}
+
+pub fn is_valid_status(s: str) -> bool {
+    s == "open"
+        || s == "in_progress"
+        || s == "blocked"
+        || s == "closed"
+        || s == "deferred"
+        || s == "pinned"
+        || s == "hooked"
+        || s == "tombstone"
+}
+
+pub fn is_closed_status(s: str) -> bool {
+    s == "closed" || s == "tombstone"
+}
+
+pub fn is_valid_type(t: str) -> bool {
+    !t.trim().is_empty() && t.len() <= 48
+}
+
+pub fn is_valid_dep_type(t: str) -> bool {
+    !t.trim().is_empty() && t.len() <= 50
+}
+
+pub fn parse_priority(raw: str) -> i64 fails { BeadsError } {
+    let trimmed = raw.trim()
+    let num_str = if trimmed.starts_with("P") || trimmed.starts_with("p") {
+        trimmed[1..trimmed.len()].clone()
+    } else {
+        trimmed
+    }
+    let val = std.num.parse_i64(num_str) catch {
+        _ => fail BeadsError.InvalidInput { message: "invalid priority (expected 0-4 or P0-P4): $raw" }
+    }
+    if val < 0 || val > 4 {
+        fail BeadsError.InvalidInput { message: "priority out of range (expected 0-4 or P0-P4): $raw" }
+    }
+    val
+}
+
+priv fn push_json_kv_str(mut buf: std.bytes.Bytes, key: str, val: str, comma: bool) {
+    if comma { buf.push_byte(44) }
+    std.json.push_str_with(mut buf, key, std.json.PutStrOptions {})
+    buf.push_byte(58)
+    std.json.push_str_with(mut buf, val, std.json.PutStrOptions {})
+}
+
+priv fn push_json_kv_i64(mut buf: std.bytes.Bytes, key: str, val: i64, comma: bool) {
+    if comma { buf.push_byte(44) }
+    std.json.push_str_with(mut buf, key, std.json.PutStrOptions {})
+    buf.push_byte(58)
+    buf.push_i64(val)
+}
+
+priv fn push_json_kv_u64(mut buf: std.bytes.Bytes, key: str, val: u64, comma: bool) {
+    if comma { buf.push_byte(44) }
+    std.json.push_str_with(mut buf, key, std.json.PutStrOptions {})
+    buf.push_byte(58)
+    buf.push_u64(val)
+}
+
+priv fn push_dep_json_obj(mut buf: std.bytes.Bytes, d: Dep) {
+    buf.push_byte(123)
+    push_json_kv_str(mut buf, "issue_id", d.issue_id, false)
+    push_json_kv_str(mut buf, "depends_on_id", d.depends_on_id, true)
+    push_json_kv_str(mut buf, "type", d.dep_type, true)
+    push_json_kv_str(mut buf, "created_at", d.created_at, true)
+    buf.push_byte(125)
+}
+
+priv fn push_issue_core_fields(mut buf: std.bytes.Bytes, it: Issue) {
+    push_json_kv_str(mut buf, "id", it.id, false)
+    push_json_kv_str(mut buf, "title", it.title, true)
+    push_json_kv_str(mut buf, "description", it.description, true)
+    if !it.notes.is_empty() { push_json_kv_str(mut buf, "notes", it.notes, true) }
+    if !it.design.is_empty() { push_json_kv_str(mut buf, "design", it.design, true) }
+    if !it.acceptance_criteria.is_empty() { push_json_kv_str(mut buf, "acceptance_criteria", it.acceptance_criteria, true) }
+    push_json_kv_str(mut buf, "status", it.status, true)
+    push_json_kv_i64(mut buf, "priority", it.priority, true)
+    push_json_kv_str(mut buf, "issue_type", it.issue_type, true)
+    if !it.assignee.is_empty() { push_json_kv_str(mut buf, "assignee", it.assignee, true) }
+    if !it.owner.is_empty() { push_json_kv_str(mut buf, "owner", it.owner, true) }
+    if !it.created_by.is_empty() { push_json_kv_str(mut buf, "created_by", it.created_by, true) }
+    if !it.defer_until.is_empty() { push_json_kv_str(mut buf, "defer_until", it.defer_until, true) }
+    if !it.parent_id.is_empty() {
+        push_json_kv_str(mut buf, "parent", it.parent_id, true)
+        push_json_kv_str(mut buf, "parent_id", it.parent_id, true)
+    }
+    push_json_kv_str(mut buf, "created_at", it.created_at, true)
+    push_json_kv_str(mut buf, "updated_at", it.updated_at, true)
+    if !it.closed_at.is_empty() { push_json_kv_str(mut buf, "closed_at", it.closed_at, true) }
+    if !it.close_reason.is_empty() { push_json_kv_str(mut buf, "close_reason", it.close_reason, true) }
+    push_json_kv_u64(mut buf, "dependency_count", it.dependency_count, true)
+    push_json_kv_u64(mut buf, "dependent_count", it.dependent_count, true)
+    push_json_kv_u64(mut buf, "comment_count", it.comment_count, true)
+}
+
+pub fn encode_dep_issue_json(item: DepIssueItem) -> str {
+    let buf = std.bytes.Bytes.with_capacity(384)
+    buf.push_byte(123)
+    push_issue_core_fields(mut buf, item.issue)
+    push_json_kv_str(mut buf, "dependency_type", item.dependency_type, true)
+    buf.push_byte(125)
+    buf.to_str() ?? "{}"
+}
+
+// Encodes NDJSON export line matching `bd export` and Build's beads.go (`dependencies` have `type`).
+pub fn encode_export_line_json(detail: ShowDetail) -> str {
+    let buf = std.bytes.Bytes.with_capacity(512)
+    buf.push_byte(123)
+    push_issue_core_fields(mut buf, detail.issue)
+
+    buf.push_str(",\"labels\":[")
+    let li: u64 = 0
+    while li < detail.labels.len() {
+        if li > 0 { buf.push_byte(44) }
+        std.json.push_str_with(mut buf, detail.labels[li], std.json.PutStrOptions {})
+        li += 1
+    }
+    buf.push_byte(93)
+
+    buf.push_str(",\"dependencies\":[")
+    let di: u64 = 0
+    while di < detail.dependencies.len() {
+        if di > 0 { buf.push_byte(44) }
+        push_dep_json_obj(mut buf, detail.dependencies[di])
+        di += 1
+    }
+    buf.push_byte(93)
+
+    buf.push_str(",\"comments\":[")
+    let ci: u64 = 0
+    while ci < detail.comments.len() {
+        if ci > 0 { buf.push_byte(44) }
+        buf.push_str(std.json.encode(detail.comments[ci]))
+        ci += 1
+    }
+    buf.push_byte(93)
+
+    buf.push_byte(125)
+    buf.to_str() ?? "{}"
+}
+
+// Encodes `bd show --json` element (includes full issue objects + `dependency_type` on dependencies & dependents).
+pub fn encode_show_detail_json(detail: ShowDetail) -> str {
+    let buf = std.bytes.Bytes.with_capacity(640)
+    buf.push_byte(123)
+    push_issue_core_fields(mut buf, detail.issue)
+
+    buf.push_str(",\"labels\":[")
+    let li: u64 = 0
+    while li < detail.labels.len() {
+        if li > 0 { buf.push_byte(44) }
+        std.json.push_str_with(mut buf, detail.labels[li], std.json.PutStrOptions {})
+        li += 1
+    }
+    buf.push_byte(93)
+
+    buf.push_str(",\"dependencies\":[")
+    let di: u64 = 0
+    while di < detail.dep_issues.len() {
+        if di > 0 { buf.push_byte(44) }
+        buf.push_str(encode_dep_issue_json(detail.dep_issues[di]))
+        di += 1
+    }
+    buf.push_byte(93)
+
+    buf.push_str(",\"dependents\":[")
+    let ri: u64 = 0
+    while ri < detail.dependent_issues.len() {
+        if ri > 0 { buf.push_byte(44) }
+        buf.push_str(encode_dep_issue_json(detail.dependent_issues[ri]))
+        ri += 1
+    }
+    buf.push_byte(93)
+
+    buf.push_str(",\"comments\":[")
+    let ci: u64 = 0
+    while ci < detail.comments.len() {
+        if ci > 0 { buf.push_byte(44) }
+        buf.push_str(std.json.encode(detail.comments[ci]))
+        ci += 1
+    }
+    buf.push_byte(93)
+
+    buf.push_byte(125)
+    buf.to_str() ?? "{}"
+}

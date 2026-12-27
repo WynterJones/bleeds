@@ -1,0 +1,171 @@
+namespace bleeds
+
+pub fn store_doctor(db_path: str, readonly: bool) -> DoctorReport needs { std.sys.Fs, std.sys.Clock } fails { BeadsError } {
+    ensure_db_ready(db_path, readonly)?
+    let guard = lock_read_opt(db_path, readonly)?
+    let out = try {
+        let db = open_existing_ro(db_path)?
+        let res = try {
+            let deps = load_all_deps_in_db(mut db)?
+            let issues = load_all_issues_in_db(mut db, deps.view_of())?
+            let known: Set<str> = Set.new()
+            for it in issues {
+                known.insert(it.id.clone())
+            }
+            let cyc = has_cycle(deps.view_of())
+            let orphans: u64 = 0
+            let findings: Vec<str> = []
+            if cyc {
+                findings.push("blocking dependency cycle detected")
+            }
+            for d in deps {
+                if !known.contains(d.issue_id) || !known.contains(d.depends_on_id) {
+                    orphans += 1
+                    if findings.len() < 10 {
+                        findings.push("orphan dependency: ${d.issue_id} -> ${d.depends_on_id}")
+                    }
+                }
+            }
+            DoctorReport {
+                ok: !cyc && orphans == 0,
+                total_issues: issues.len(),
+                total_deps: deps.len(),
+                has_cycle: cyc,
+                orphan_deps: orphans,
+                findings,
+            }
+        } catch {
+            e => {
+                db.close()
+                fail e
+            }
+        }
+        db.close()
+        res
+    } catch {
+        e => {
+            guard.release()
+            fail e
+        }
+    }
+    guard.release()
+    out
+}
+
+pub fn store_stale(db_path: str, days: u64, status_filter: str, limit: u64, readonly: bool) -> Vec<Issue> needs { std.sys.Fs, std.sys.Clock } fails { BeadsError } {
+    ensure_db_ready(db_path, readonly)?
+    let now_ts = std.sys.Clock.wall()
+    let clamped_days = if days > 36500 { 36500 } else { days }
+    let secs_back: i64 = clamped_days.to_i64() * 86400
+    let cutoff_ts = std.time.add(now_ts, std.time.seconds(0 - secs_back)) catch { std.Overflow { .. } => now_ts }
+    let cutoff_iso = std.time.format_rfc3339(cutoff_ts)
+
+    let guard = lock_read_opt(db_path, readonly)?
+    let out = try {
+        let db = open_existing_ro(db_path)?
+        let res = try {
+            let deps = load_all_deps_in_db(mut db)?
+            let issues = load_all_issues_in_db(mut db, deps.view_of())?
+            let stale: Vec<Issue> = []
+            for it in issues {
+                if is_closed_status(it.status) { continue }
+                if !status_filter.is_empty() && !matches_csv_value(status_filter, it.status) { continue }
+                let is_old = match try std.time.parse_rfc3339(it.updated_at) {
+                    .Ok(ts) => ts <= cutoff_ts,
+                    .Err(_) => it.updated_at <= cutoff_iso,
+                }
+                if is_old {
+                    stale.push(it.clone())
+                }
+            }
+            if limit > 0 && stale.len() > limit {
+                stale.slice(0, limit)
+            } else {
+                stale
+            }
+        } catch {
+            e => {
+                db.close()
+                fail e
+            }
+        }
+        db.close()
+        res
+    } catch {
+        e => {
+            guard.release()
+            fail e
+        }
+    }
+    guard.release()
+    out
+}
+
+pub fn store_graph(db_path: str, root_id: str, readonly: bool) -> GraphOutput needs { std.sys.Fs, std.sys.Clock } fails { BeadsError } {
+    ensure_db_ready(db_path, readonly)?
+    let guard = lock_read_opt(db_path, readonly)?
+    let out = try {
+        let db = open_existing_ro(db_path)?
+        let res = try {
+            let deps = load_all_deps_in_db(mut db)?
+            let issues = load_all_issues_in_db(mut db, deps.view_of())?
+            if root_id.is_empty() {
+                GraphOutput { nodes: issues, edges: deps }
+            } else {
+                let resolved_root = resolve_issue_id_in_db(mut db, root_id)?
+                let visited: Set<str> = Set.new()
+                let queue: Vec<str> = [resolved_root.clone()]
+                visited.insert(resolved_root.clone())
+                let qi: u64 = 0
+                while qi < queue.len() {
+                    let cur = queue[qi].clone()
+                    // Traverse outgoing dependencies + children (epics/parents), never unrelated incoming components
+                    for d in deps {
+                        if d.issue_id == cur && !visited.contains(d.depends_on_id) {
+                            visited.insert(d.depends_on_id.clone())
+                            queue.push(d.depends_on_id.clone())
+                        }
+                        if d.dep_type == "parent-child" && d.depends_on_id == cur && !visited.contains(d.issue_id) {
+                            visited.insert(d.issue_id.clone())
+                            queue.push(d.issue_id.clone())
+                        }
+                    }
+                    for it in issues {
+                        if it.parent_id == cur && !visited.contains(it.id) {
+                            visited.insert(it.id.clone())
+                            queue.push(it.id.clone())
+                        }
+                    }
+                    qi += 1
+                }
+                let nodes: Vec<Issue> = []
+                for it in issues {
+                    if visited.contains(it.id) {
+                        nodes.push(it.clone())
+                    }
+                }
+                let edges: Vec<Dep> = []
+                for d in deps {
+                    if visited.contains(d.issue_id) && visited.contains(d.depends_on_id) {
+                        edges.push(d.clone())
+                    }
+                }
+                GraphOutput { nodes, edges }
+            }
+        } catch {
+            e => {
+                db.close()
+                fail e
+            }
+        }
+        db.close()
+        res
+    } catch {
+        e => {
+            guard.release()
+            fail e
+        }
+    }
+    guard.release()
+    out
+}
