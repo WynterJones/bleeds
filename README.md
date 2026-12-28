@@ -21,7 +21,13 @@ AI coding agents lose track of multi-step work across sessions, compactions, and
 
 ## Quick Install
 
-### macOS Apple Silicon (prebuilt release binary)
+### npm (macOS Apple Silicon & Linux x86_64 native binary)
+
+```sh
+npm install -g bleeds
+```
+
+### Shell script (macOS Apple Silicon)
 
 ```sh
 curl -fsSL https://bleeds.wynter.ai/install.sh | sh

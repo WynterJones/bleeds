@@ -2,7 +2,13 @@
 
 > A 5.5 MB pure-Blood local SQLite task graph for AI coding agents. Drop-in replacement for Beads (`bd`) with zero background daemon, 6.5 ms ready queries, linear OS file locks, and atomic multi-agent task claims.
 
-## Quick Install (macOS Apple Silicon)
+## Quick Install (npm — macOS & Linux)
+
+```sh
+npm install -g bleeds
+```
+
+Or via shell script (macOS Apple Silicon):
 
 ```sh
 curl -fsSL https://bleeds.wynter.ai/install.sh | sh

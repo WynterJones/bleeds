@@ -183,17 +183,17 @@ const docsHtml = renderPage({
         <article class="card">
           <h2 style="font-size: 2rem;">1. Installation</h2>
           <p style="margin-top: 10px; color: var(--muted); text-wrap: balance;">
-            On Apple Silicon macOS, the installer fetches the verified release archive from Bunny CDN and installs to <code>~/.local/bin/bleeds</code>. Add <code>--as-bd</code> to link <code>bd</code> while preserving any existing binary as <code>bd-dolt</code> cleanly.
+            Install the native macOS or Linux binary globally with npm. You can also run the shell installer with <code>--as-bd</code> to link <code>bd</code> while preserving any existing binary as <code>bd-dolt</code> cleanly.
           </p>
-          <pre class="code-block" style="margin-top: 14px;"><code># Install standalone bleeds binary
-curl -fsSL https://bleeds.wynter.ai/install.sh | sh
+          <pre class="code-block" style="margin-top: 14px;"><code># Install native bleeds binary globally via npm (macOS &amp; Linux)
+npm install -g bleeds
 
-# Or install as drop-in bd replacement
+# Or install via shell script as drop-in bd replacement
 curl -fsSL https://bleeds.wynter.ai/install.sh | sh -s -- --as-bd
 
 # Build from source (Linux x86-64/arm64 or macOS with Blood installed)
-git clone https://github.com/WynterJones/bleeds.git && cd bleeds
-blood build -o ./bleeds && install -m 755 ./bleeds ~/.local/bin/bleeds</code></pre>
+git clone https://github.com/WynterJones/bleeds.git &amp;&amp; cd bleeds
+blood build -o ./bleeds &amp;&amp; install -m 755 ./bleeds ~/.local/bin/bleeds</code></pre>
         </article>
 
         <article class="card">

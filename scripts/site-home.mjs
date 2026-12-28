@@ -32,7 +32,7 @@ export function buildHomePage(renderPage) {
           </p>
 
           <div class="install-bar" role="region" aria-label="Quick install command">
-            <code id="hero-cmd">curl -fsSL https://bleeds.wynter.ai/install.sh | sh</code>
+            <code id="hero-cmd">npm install -g bleeds</code>
             <button type="button" class="copy-btn" data-copy-target="#hero-cmd">Copy</button>
           </div>
 
@@ -389,23 +389,23 @@ export function buildHomePage(renderPage) {
         <div class="centered-head">
           <h2 id="act5-h2" class="section-title">Install Bleeds in ten seconds.</h2>
           <p class="lead">
-            Verified native macOS Apple Silicon binary via Bunny CDN, or build from source on Linux and macOS with Blood. Roll back anytime.
+            Native macOS and Linux binaries via npm, drop-in <code>bd</code> symlink installer, or build from source with Blood. Roll back anytime.
           </p>
         </div>
 
         <div class="install-deck" data-tabs>
           <div class="tab-row" role="tablist" aria-label="Install methods">
-            <button type="button" class="tab-btn" role="tab" aria-selected="true" aria-controls="tab-mac">macOS (Apple Silicon)</button>
+            <button type="button" class="tab-btn" role="tab" aria-selected="true" aria-controls="tab-mac">npm (macOS &amp; Linux)</button>
             <button type="button" class="tab-btn" role="tab" aria-selected="false" aria-controls="tab-bd">Drop-In as bd (--as-bd)</button>
-            <button type="button" class="tab-btn" role="tab" aria-selected="false" aria-controls="tab-src">Linux &amp; Source (Blood)</button>
+            <button type="button" class="tab-btn" role="tab" aria-selected="false" aria-controls="tab-src">From Source (Blood)</button>
           </div>
 
           <div id="tab-mac" class="tab-panel" role="tabpanel">
             <div class="code-block-head">
-              <span>Installs verified native binary to ~/.local/bin/bleeds</span>
+              <span>Installs native macOS (Apple Silicon) or Linux (x86_64) binary via npm</span>
               <button type="button" class="copy-btn" data-copy-target="#cmd-mac">Copy</button>
             </div>
-            <pre class="code-block"><code id="cmd-mac">curl -fsSL https://bleeds.wynter.ai/install.sh | sh
+            <pre class="code-block"><code id="cmd-mac">npm install -g bleeds
 bleeds init --prefix app
 bleeds create "Wire auth flow" -p1 -tfeature --lane auth --paths "src/auth/**"
 bleeds ready --lanes</code></pre>
