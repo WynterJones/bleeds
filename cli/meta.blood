@@ -316,7 +316,7 @@ priv fn cmd_backup(cmd: str, sub: [str], mut g: GlobalOpts) needs { std.sys.Fs, 
     }
 
     let db_path = resolve_db_path(g.explicit_db)
-    let beads_dir = std.path.parent(db_path) catch { std.NotFound { .. } => ".beads" }
+    let beads_dir = std.path.parent(db_path) catch { std.NotFound { .. } => ".bleeds" }
     let default_backup_dir = std.path.join(beads_dir, "bleeds-backup")
 
     if sub_op == "status" {
@@ -343,7 +343,7 @@ priv fn cmd_backup(cmd: str, sub: [str], mut g: GlobalOpts) needs { std.sys.Fs, 
 
     require_writable(g, cmd)?
     let out_dir = if out_dir_opt.is_empty() { default_backup_dir } else { out_dir_opt }
-    // Only refresh root `.beads/issues.jsonl` if explicitly requested OR if it already exists in the repo (never dirty untracked repos).
+    // Only refresh root `.bleeds/issues.jsonl` if explicitly requested OR if it already exists in the repo (never dirty untracked repos).
     let root_jsonl_already = std.sys.Fs.exists(std.path.join(beads_dir, "issues.jsonl")) ?? false
     let rep = store_backup(db_path, out_dir, write_root_jsonl || root_jsonl_already)?
     if g.json_mode {

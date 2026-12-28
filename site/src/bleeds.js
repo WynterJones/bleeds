@@ -110,7 +110,7 @@
     sqlite: {
       badge: '1 FILE',
       title: 'Pure-Blood Local SQLite (bsqlite)',
-      body: 'Everything lives inside .beads/bleeds.db right in your repo. Inspect it with standard sqlite3 anytime and share it cleanly across linked git worktrees.',
+      body: 'Everything lives inside .bleeds/bleeds.db right in your repo. Inspect it with standard sqlite3 anytime and share it cleanly across linked git worktrees.',
     },
     speed: {
       badge: '6.5 ms',
@@ -135,7 +135,7 @@
     agents: {
       badge: 'DROP-IN bd',
       title: 'Built for Claude Code, Codex & Work Lanes',
-      body: 'Drop it in as bd. Existing SessionStart hooks, bd prime memories, Farmwork work lanes, and .beads/ backups migrate automatically.',
+      body: 'Drop it in as bd. Existing SessionStart hooks, bd prime memories, Farmwork work lanes, and .bleeds/ backups migrate automatically.',
     },
   };
 

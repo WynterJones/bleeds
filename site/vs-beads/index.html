@@ -84,7 +84,7 @@
       <div class="wrap">
         <h2 class="section-title">Verified Benchmarks (80-Issue Repo)</h2>
         <p style="color: var(--muted); max-width: 58ch; margin-top: 12px; text-wrap: balance;">
-          Every timing below is the median of 7 runs against the same 80-issue repository snapshot on Apple Silicon, reading and writing <code>.beads/bleeds.db</code> directly with zero background servers.
+          Every timing below is the median of 7 runs against the same 80-issue repository snapshot on Apple Silicon, reading and writing <code>.bleeds/bleeds.db</code> directly with zero background servers.
         </p>
 
         <div class="table-shell">
@@ -174,7 +174,7 @@
         <article class="card" style="margin-top: 24px;">
           <h3>Safe Migration &amp; Instant Rollback</h3>
           <p style="margin-top: 8px; color: var(--muted);">
-            Bleeds never overwrites Dolt's <code>.beads/backup/</code> directory. It stores its own snapshots in gitignored <code>.beads/bleeds-backup/</code> and keeps your previous <code>bd</code> binary backed up at <code>~/.local/bin/bd-dolt</code> when installed with <code>--as-bd</code>.
+            Bleeds never overwrites Dolt's <code>.bleeds/backup/</code> directory. It stores its own snapshots in gitignored <code>.bleeds/bleeds-backup/</code> and keeps your previous <code>bd</code> binary backed up at <code>~/.local/bin/bd-dolt</code> when installed with <code>--as-bd</code>.
           </p>
           <pre class="code-block" style="margin-top: 14px;"><code># Switch bd to Bleeds safely
 curl -fsSL https://bleeds.wynter.ai/install.sh | sh -s -- --as-bd
@@ -203,6 +203,6 @@ ln -sf ~/.local/bin/bd-dolt ~/.local/bin/bd</code></pre>
       </nav>
     </div>
   </footer>
-  <script defer src="/assets/bleeds-977d5d7697.js"></script>
+  <script defer src="/assets/bleeds-fe598aadb3.js"></script>
 </body>
 </html>

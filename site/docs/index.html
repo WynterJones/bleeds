@@ -28,7 +28,7 @@
   <link rel="stylesheet" href="/assets/bleeds-2dd24bbdac.css" />
   <script defer data-domain="bleeds.wynter.ai,all.wynter.ai" src="https://stats.wynter.ai/js/script.outbound-links.tagged-events.js"></script>
   
-  <script type="application/ld+json">{"@context":"https://schema.org","@type":"FAQPage","mainEntity":[{"@type":"Question","name":"Does Bleeds corrupt or overwrite my existing Beads Dolt files?","acceptedAnswer":{"@type":"Answer","text":"No. Bleeds writes to .beads/bleeds.db and gitignored .beads/bleeds-backup/, leaving existing .beads/backup/ and Dolt directories completely untouched."}},{"@type":"Question","name":"Can I inspect the database with standard sqlite3?","acceptedAnswer":{"@type":"Answer","text":"Yes. Bleeds stores issues, deps, labels, comments, memories, and kv in a standard SQLite 3 database file at .beads/bleeds.db."}},{"@type":"Question","name":"How does Bleeds handle linked git worktrees?","acceptedAnswer":{"@type":"Answer","text":"Bleeds checks git commondir automatically so linked worktrees share the primary repository .beads/bleeds.db without duplicating task state."}}]}</script>
+  <script type="application/ld+json">{"@context":"https://schema.org","@type":"FAQPage","mainEntity":[{"@type":"Question","name":"Does Bleeds corrupt or overwrite my existing Beads Dolt files?","acceptedAnswer":{"@type":"Answer","text":"No. Bleeds writes to .bleeds/bleeds.db and gitignored .bleeds/bleeds-backup/, leaving existing .bleeds/backup/ and Dolt directories completely untouched."}},{"@type":"Question","name":"Can I inspect the database with standard sqlite3?","acceptedAnswer":{"@type":"Answer","text":"Yes. Bleeds stores issues, deps, labels, comments, memories, and kv in a standard SQLite 3 database file at .bleeds/bleeds.db."}},{"@type":"Question","name":"How does Bleeds handle linked git worktrees?","acceptedAnswer":{"@type":"Answer","text":"Bleeds checks git commondir automatically so linked worktrees share the primary repository .bleeds/bleeds.db without duplicating task state."}}]}</script>
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to main content</a>
@@ -112,7 +112,7 @@ blood build -o ./bleeds && install -m 755 ./bleeds ~/.local/bin/bleeds</code></p
                 </tr>
               </thead>
               <tbody>
-                <tr><td><code>bleeds init [--prefix P]</code></td><td>Initialize <code>.beads/bleeds.db</code> (or atomically import existing legacy JSONL if present).</td></tr>
+                <tr><td><code>bleeds init [--prefix P]</code></td><td>Initialize <code>.bleeds/bleeds.db</code> (or atomically import existing legacy JSONL if present).</td></tr>
                 <tr><td><code>bleeds create "Title" [-p1] [-tbug] [--parent ID] [--deps blocks:ID] [--lane L --paths "a/**"] [--body-file -]</code></td><td>Create an issue with priority (<code>0-4</code> or <code>P0-P4</code>), type, work-lane globs, labels, dependencies, or piped description. Aliases: <code>q</code> (quiet ID-only) and <code>new</code>.</td></tr>
                 <tr><td><code>bleeds ready [--lanes] [-n N] [-l a,b] [-u] [--parent ID] [--json]</code></td><td>List unblocked, non-deferred open tasks sorted by priority, with optional parallel work-lane overlap analysis.</td></tr>
                 <tr><td><code>bleeds list [--all] [-s open,in_progress] [-t T] [-l a,b] [-n0] [-r]</code></td><td>Filter issues across status, type, labels (all required), assignee, parent descendants, title, or description.</td></tr>
@@ -124,7 +124,7 @@ blood build -o ./bleeds && install -m 755 ./bleeds ~/.local/bin/bleeds</code></p
                 <tr><td><code>bleeds graph [id] [--all] [--json]</code></td><td>Inspect outgoing dependencies and child subtrees for an issue or the entire repository.</td></tr>
                 <tr><td><code>bleeds stale [--days N] [--status S] [-n N]</code></td><td>Find open issues not updated within N days.</td></tr>
                 <tr><td><code>bleeds remember "fact" --key slug</code> / <code>memories</code> / <code>recall</code> / <code>forget</code></td><td>Store persistent repo memories injected automatically during <code>bleeds prime</code>.</td></tr>
-                <tr><td><code>bleeds export [-o FILE]</code> / <code>backup [status|restore DIR]</code> / <code>import PATH</code></td><td>Lossless NDJSON export, isolated <code>.beads/bleeds-backup/</code> snapshots, and strict transactional JSONL import.</td></tr>
+                <tr><td><code>bleeds export [-o FILE]</code> / <code>backup [status|restore DIR]</code> / <code>import PATH</code></td><td>Lossless NDJSON export, isolated <code>.bleeds/bleeds-backup/</code> snapshots, and strict transactional JSONL import.</td></tr>
                 <tr><td><code>bleeds prime</code> / <code>doctor</code> / <code>where</code> / <code>types</code> / <code>kv</code></td><td>Session context injection, DAG integrity check, DB path lookup, type catalog, and project key-value store.</td></tr>
               </tbody>
             </table>
@@ -136,11 +136,11 @@ blood build -o ./bleeds && install -m 755 ./bleeds ~/.local/bin/bleeds</code></p
           <div class="faq-list">
             <details class="faq-item" open>
               <summary>Does Bleeds touch or overwrite my existing Beads Dolt data?</summary>
-              <p>No. Bleeds reads legacy <code>.beads/backup/</code> once to build <code>.beads/bleeds.db</code> via an atomic temp file and rename. Its own backups write only to gitignored <code>.beads/bleeds-backup/</code>, leaving Dolt files untouched.</p>
+              <p>No. Bleeds reads legacy <code>.bleeds/backup/</code> once to build <code>.bleeds/bleeds.db</code> via an atomic temp file and rename. Its own backups write only to gitignored <code>.bleeds/bleeds-backup/</code>, leaving Dolt files untouched.</p>
             </details>
             <details class="faq-item">
-              <summary>Can I run sqlite3 directly on .beads/bleeds.db?</summary>
-              <p>Yes. It is a plain SQLite 3 database with tables <code>meta</code>, <code>issues</code>, <code>deps</code>, <code>labels</code>, <code>comments</code>, <code>memories</code>, and <code>kv</code>. Run <code>sqlite3 .beads/bleeds.db "SELECT id, status, title FROM issues;"</code> anytime.</p>
+              <summary>Can I run sqlite3 directly on .bleeds/bleeds.db?</summary>
+              <p>Yes. It is a plain SQLite 3 database with tables <code>meta</code>, <code>issues</code>, <code>deps</code>, <code>labels</code>, <code>comments</code>, <code>memories</code>, and <code>kv</code>. Run <code>sqlite3 .bleeds/bleeds.db "SELECT id, status, title FROM issues;"</code> anytime.</p>
             </details>
             <details class="faq-item">
               <summary>What happens if 16 agents run commands at the exact same millisecond?</summary>
@@ -173,6 +173,6 @@ blood build -o ./bleeds && install -m 755 ./bleeds ~/.local/bin/bleeds</code></p
       </nav>
     </div>
   </footer>
-  <script defer src="/assets/bleeds-977d5d7697.js"></script>
+  <script defer src="/assets/bleeds-fe598aadb3.js"></script>
 </body>
 </html>

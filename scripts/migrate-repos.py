@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Safely migrate local .beads repositories to bleeds.db with count verification.
+"""Safely migrate local .bleeds/.beads repositories to .bleeds/bleeds.db with count verification.
 
 Never deletes existing Dolt data or backups. Captures live `bd` exports when available
-so any unbacked-up Dolt changes are preserved inside `.beads/bleeds.db`.
+so any unbacked-up Dolt changes are preserved inside `.bleeds/bleeds.db`.
 
 Usage:
   python3 scripts/migrate-repos.py --root ~/projects --dry-run
@@ -34,7 +34,7 @@ def resolve_default_bd() -> str | None:
 
 
 def find_beads_repos(root: pathlib.Path) -> list[pathlib.Path]:
-    found = sorted({p.parent for p in (*root.glob("*/.beads"), *root.glob("*/*/.beads")) if p.is_dir()})
+    found = sorted({p.parent for p in (*root.glob("*/.bleeds"), *root.glob("*/*/.bleeds"), *root.glob("*/.beads"), *root.glob("*/*/.beads")) if p.is_dir()})
     return [r for r in found if r.resolve() != REPO_ROOT.resolve()]
 
 
@@ -48,7 +48,7 @@ def migrate_repo(
     bd_bin: str | None,
     dry_run: bool = False,
 ) -> dict:
-    beads_dir = repo / ".beads"
+    beads_dir = repo / ".bleeds" if (repo / ".bleeds").is_dir() else repo / ".beads"
     db_path = beads_dir / "bleeds.db"
     backup_dir = beads_dir / "backup"
     backup_issues = backup_dir / "issues.jsonl"
@@ -68,7 +68,7 @@ def migrate_repo(
         except Exception:
             pass
 
-    # 2. Fallback to backup/issues.jsonl or .beads/issues.jsonl
+    # 2. Fallback to backup/issues.jsonl or issues.jsonl
     expected_issues = len(live_lines)
     if not live_lines and backup_issues.exists():
         b_lines = [line for line in backup_issues.read_text(errors="replace").splitlines() if line.strip()]
@@ -136,7 +136,7 @@ def migrate_repo(
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Migrate .beads repositories to bleeds.db")
+    ap = argparse.ArgumentParser(description="Migrate .bleeds/.beads repositories to .bleeds/bleeds.db")
     ap.add_argument("--root", default=".", help="Parent directory containing repositories (default: cwd)")
     ap.add_argument("--bleeds-bin", default=resolve_default_bleeds(), help="Path to bleeds binary")
     ap.add_argument("--bd-bin", default=resolve_default_bd(), help="Optional legacy bd binary for live export")
@@ -145,7 +145,7 @@ def main() -> int:
 
     root = pathlib.Path(args.root).expanduser().resolve()
     repos = find_beads_repos(root)
-    print(f"Found {len(repos)} .beads repositories under {root}")
+    print(f"Found {len(repos)} .bleeds/.beads repositories under {root}")
     ok_n = 0
     err_n = 0
     total_issues = 0

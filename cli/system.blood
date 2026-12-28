@@ -1,6 +1,6 @@
 namespace bleeds
 
-// `prime`: silent exit 0 outside a `.beads` repo (matches Claude SessionStart/PreCompact hook)
+// `prime`: silent exit 0 outside a `.bleeds` repo (matches Claude SessionStart/PreCompact hook)
 priv fn cmd_prime(sub: [str], mut g: GlobalOpts) needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } fails { BeadsError } {
     let j: u64 = 0
     while j < sub.len() {
@@ -32,7 +32,7 @@ priv fn cmd_prime(sub: [str], mut g: GlobalOpts) needs { std.sys.Fs, std.sys.Std
 }
 
 // `hooks run <hook-name>`: called by .git/hooks/* across existing repos.
-// Writes ONLY to gitignored `.beads/bleeds-backup/` (never overwrites Dolt's backup/ or dirties git)
+// Writes ONLY to gitignored `.bleeds/bleeds-backup/` (never overwrites Dolt's backup/ or dirties git)
 // and propagates any real failure with non-zero exit code.
 priv fn cmd_hooks(sub: [str], mut g: GlobalOpts) needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } fails { BeadsError } {
     let j: u64 = 0
@@ -54,14 +54,14 @@ priv fn cmd_hooks(sub: [str], mut g: GlobalOpts) needs { std.sys.Fs, std.sys.Std
             require_writable(g, "hooks run pre-commit")?
             let db_path = resolve_db_path(g.explicit_db)
             if (std.sys.Fs.exists(db_path) ?? false) {
-                let bdir = std.path.parent(db_path) catch { std.NotFound { .. } => ".beads" }
+                let bdir = std.path.parent(db_path) catch { std.NotFound { .. } => ".bleeds" }
                 let _ = store_backup(db_path, std.path.join(bdir, "bleeds-backup"), false)?
             }
         }
         return
     }
     if !pos.is_empty() && pos[0] == "install" {
-        fail BeadsError.InvalidInput { message: "bleeds does not require git hooks (data lives in local .beads/bleeds.db)" }
+        fail BeadsError.InvalidInput { message: "bleeds does not require git hooks (data lives in local .bleeds/bleeds.db)" }
     }
     if !g.quiet_mode {
         write_line("bleeds hooks: local bsqlite (zero daemon)")?
@@ -103,10 +103,12 @@ priv fn cmd_init(sub: [str], mut g: GlobalOpts) needs { std.sys.Fs, std.sys.Stdi
         v.trim()
     } else if std.sys.Env.var("BEADS_DB") is .Some(v) && !v.trim().is_empty() {
         v.trim()
+    } else if std.sys.Env.var("BLEEDS_DIR") is .Some(d) && !d.trim().is_empty() {
+        std.path.join(d.trim(), "bleeds.db")
     } else if std.sys.Env.var("BEADS_DIR") is .Some(d) && !d.trim().is_empty() {
         std.path.join(d.trim(), "bleeds.db")
     } else {
-        ".beads/bleeds.db"
+        ".bleeds/bleeds.db"
     }
     let eff_prefix = if prefix.is_empty() {
         let cwd = std.path.resolve(".") catch { std.sys.IoError { .. } => "." }

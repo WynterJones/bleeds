@@ -105,7 +105,7 @@ test "work lanes preserve double-star globs and detect overlaps accurately" {
 
 test "bsqlite full feature set, delete safety, empty-id guard, and MemFs determinism" {
     provide { std.sys.MemFs, std.sys.Clock.Fixed } {
-        let db = "/repo/.beads/bleeds.db"
+        let db = "/repo/.bleeds/bleeds.db"
         let init_rep = store_init(db, "bd_90swyn")?
         assert init_rep.initialized && init_rep.created && init_rep.prefix == "bd_90swyn"
 
@@ -232,12 +232,12 @@ test "bsqlite full feature set, delete safety, empty-id guard, and MemFs determi
 }
 
 priv fn run_bootstrap_and_roundtrip(root: str) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, BeadsError } {
-    let beads_dir = std.path.join(root, ".beads")
+    let beads_dir = std.path.join(root, ".bleeds")
     let backup_dir = std.path.join(beads_dir, "backup")
     std.sys.Fs.make_dir_all(backup_dir)?
 
     // First verify bare metadata without JSONL does NOT silently create an empty DB
-    let meta_only_dir = std.path.join(root, "meta_only/.beads")
+    let meta_only_dir = std.path.join(root, "meta_only/.bleeds")
     std.sys.Fs.make_dir_all(meta_only_dir)?
     std.sys.Fs.write_atomic(std.path.join(meta_only_dir, "metadata.json"), std.bytes.of_str("{\"backend\":\"dolt\"}").view_of())?
     let meta_only_db = std.path.join(meta_only_dir, "bleeds.db")
@@ -319,14 +319,14 @@ priv fn run_bootstrap_and_roundtrip(root: str) needs { std.sys.Fs, std.sys.Clock
     assert full_graph.nodes.len() == 3
 
     // Verify trailing garbage & wrong field types in JSONL fail & roll back cleanly!
-    let trail_dir = std.path.join(root, "trail_repo/.beads")
+    let trail_dir = std.path.join(root, "trail_repo/.bleeds")
     std.sys.Fs.make_dir_all(trail_dir)?
     std.sys.Fs.write_atomic(std.path.join(trail_dir, "issues.jsonl"), std.bytes.of_str("{\"id\":\"t-1\",\"title\":\"Ok\"}garbage\n").view_of())?
     let trail_db = std.path.join(trail_dir, "bleeds.db")
     assert (try store_status(trail_db, false)).is_err()
     assert !(std.sys.Fs.exists(trail_db)?)
 
-    let badtype_dir = std.path.join(root, "badtype_repo/.beads")
+    let badtype_dir = std.path.join(root, "badtype_repo/.bleeds")
     std.sys.Fs.make_dir_all(badtype_dir)?
     std.sys.Fs.write_atomic(std.path.join(badtype_dir, "issues.jsonl"), std.bytes.of_str("{\"id\":\"t-1\",\"title\":\"Bad prio\",\"priority\":\"high\"}\n").view_of())?
     let badtype_db = std.path.join(badtype_dir, "bleeds.db")
@@ -334,7 +334,7 @@ priv fn run_bootstrap_and_roundtrip(root: str) needs { std.sys.Fs, std.sys.Clock
     assert !(std.sys.Fs.exists(badtype_db)?)
 
     // Malformed JSONL line must FAIL bootstrap cleanly without leaving an empty DB behind!
-    let bad_dir = std.path.join(root, "bad_repo/.beads")
+    let bad_dir = std.path.join(root, "bad_repo/.bleeds")
     std.sys.Fs.make_dir_all(bad_dir)?
     std.sys.Fs.write_atomic(std.path.join(bad_dir, "issues.jsonl"), std.bytes.of_str("{broken json\n").view_of())?
     let bad_db = std.path.join(bad_dir, "bleeds.db")

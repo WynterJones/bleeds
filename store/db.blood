@@ -248,7 +248,7 @@ pub fn sanitize_prefix(raw: str) -> str {
 }
 
 pub fn infer_prefix_from_beads_dir(beads_dir: str) -> str needs { std.sys.Fs } {
-    // 1. Try .beads/backup/config.jsonl ("key":"issue_prefix","value":"...")
+    // 1. Try .bleeds/backup/config.jsonl ("key":"issue_prefix","value":"...")
     let cfg_jsonl = std.path.join(std.path.join(beads_dir, "backup"), "config.jsonl")
     if (std.sys.Fs.exists(cfg_jsonl) ?? false) {
         let txt_opt: Option<str> = try std.sys.Fs.read_text(cfg_jsonl)
@@ -268,7 +268,7 @@ pub fn infer_prefix_from_beads_dir(beads_dir: str) -> str needs { std.sys.Fs } {
             }
         }
     }
-    // 2. Try .beads/metadata.json ("dolt_database": "...")
+    // 2. Try .bleeds/metadata.json ("dolt_database": "...")
     let meta_json = std.path.join(beads_dir, "metadata.json")
     if (std.sys.Fs.exists(meta_json) ?? false) {
         let txt_opt: Option<str> = try std.sys.Fs.read_text(meta_json)
@@ -281,7 +281,7 @@ pub fn infer_prefix_from_beads_dir(beads_dir: str) -> str needs { std.sys.Fs } {
             }
         }
     }
-    // 3. Fall back to parent directory name of .beads
+    // 3. Fall back to parent directory name of .bleeds
     let repo_dir = std.path.parent(beads_dir) catch { std.NotFound { .. } => "." }
     let leaf = std.path.file_name_in(std.path.host_flavor(), repo_dir) catch { std.NotFound { .. } => "bd" }
     let short_leaf = if leaf.len() > 8 { leaf[0..8].clone() } else { leaf }
@@ -338,7 +338,7 @@ priv fn resolve_git_worktree_main_root(dir: str) -> Option<str> needs { std.sys.
     .Some(move main_root)
 }
 
-// Discover nearest `.beads/` walking up from CWD; for linked git worktrees, always share the main repo's `.beads/`.
+// Discover nearest `.bleeds/` walking up from CWD; for linked git worktrees, always share the main repo's `.bleeds/`.
 pub fn discover_beads_dir() -> Option<str> needs { std.sys.Fs } {
     let start = std.path.resolve(".") catch { std.sys.IoError { .. } => "." }
     if start != "." {
@@ -347,12 +347,12 @@ pub fn discover_beads_dir() -> Option<str> needs { std.sys.Fs } {
         while depth < 32 {
             // Check git worktree redirect FIRST so linked worktrees share the main repo's DB!
             if resolve_git_worktree_main_root(cur) is .Some(main_root) {
-                let main_beads = std.path.join(main_root, ".beads")
+                let main_beads = std.path.join(main_root, ".bleeds")
                 if (std.sys.Fs.exists(main_beads) ?? false) {
                     return .Some(move main_beads)
                 }
             }
-            let cand = std.path.join(cur, ".beads")
+            let cand = std.path.join(cur, ".bleeds")
             if (std.sys.Fs.exists(cand) ?? false) {
                 return .Some(move cand)
             }
@@ -365,8 +365,8 @@ pub fn discover_beads_dir() -> Option<str> needs { std.sys.Fs } {
         }
         return .None
     }
-    if (std.sys.Fs.exists(".beads") ?? false) {
-        return .Some(".beads")
+    if (std.sys.Fs.exists(".bleeds") ?? false) {
+        return .Some(".bleeds")
     }
     .None
 }

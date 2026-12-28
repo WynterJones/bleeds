@@ -33,7 +33,7 @@ class MigrateAndSiteTests(unittest.TestCase):
             self.skipTest("Run `just build` first to compile ./bleeds")
         with tempfile.TemporaryDirectory(prefix="bleeds-mig-") as tmp:
             sample = pathlib.Path(tmp) / "sample-app"
-            generate_benchmark_backup(sample / ".beads" / "backup", count=12, prefix="sa")
+            generate_benchmark_backup(sample / ".bleeds" / "backup", count=12, prefix="sa")
 
             r_dry = subprocess.run(
                 [sys.executable, str(REPO / "scripts" / "migrate-repos.py"), "--root", tmp, "--bleeds-bin", str(bleeds_bin), "--bd-bin", "", "--dry-run"],
@@ -44,7 +44,7 @@ class MigrateAndSiteTests(unittest.TestCase):
             )
             self.assertEqual(r_dry.returncode, 0, r_dry.stderr)
             self.assertIn("sample-app", r_dry.stdout)
-            self.assertFalse((sample / ".beads" / "bleeds.db").exists())
+            self.assertFalse((sample / ".bleeds" / "bleeds.db").exists())
 
             r_run = subprocess.run(
                 [sys.executable, str(REPO / "scripts" / "migrate-repos.py"), "--root", tmp, "--bleeds-bin", str(bleeds_bin), "--bd-bin", ""],
@@ -55,7 +55,7 @@ class MigrateAndSiteTests(unittest.TestCase):
             )
             self.assertEqual(r_run.returncode, 0, r_run.stderr)
             self.assertIn("1/1 ok", r_run.stdout)
-            self.assertTrue((sample / ".beads" / "bleeds.db").exists())
+            self.assertTrue((sample / ".bleeds" / "bleeds.db").exists())
 
     def test_site_routes_and_installer_present(self) -> None:
         required = [

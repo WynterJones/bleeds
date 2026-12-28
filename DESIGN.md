@@ -4,12 +4,12 @@
 - `model.blood` — Pure data structs (`@derive(std.Json)`), typed `BeadsError`, validators, priority parser (`0..4` and `P0..P4`), `GraphOutput`. Zero effects.
 - `graph.blood` — Pure (`needs {}`) DAG cycle detection (`would_create_cycle`, `has_cycle`), deferral and ancestor blocking, ready-set computation, blocked-issue discovery, and summary & epics-eligible counts.
 - `lanes.blood` — Pure (`needs {}`) deterministic Work Lanes path normalization, double-star glob overlap analysis (`paths_overlap`), and `analyze_lanes`.
-- `store/db.blood` — Linear OS locking (`std.sys.Fs.Lock`), `ReadLockGuard`, `bsqlite` schema & opens, linked git worktree `commondir` discovery, `.beads/.gitignore` auto-guard, and atomic temp-DB bootstrap + rename.
+- `store/db.blood` — Linear OS locking (`std.sys.Fs.Lock`), `ReadLockGuard`, `bsqlite` schema & opens, linked git worktree `commondir` discovery, `.bleeds/.gitignore` auto-guard, and atomic temp-DB bootstrap + rename.
 - `store/core.blood` — Shared row loaders, base-36 ID generation, `store_init`, `store_where`, `store_create`.
 - `store/query.blood` — Read queries (`store_list`, `store_show_many`, `store_status`, `store_ready`, `store_blocked`, `store_children`, `store_search`, `store_count`, `store_count_by`).
 - `store/mutate.blood` — Atomic transactional mutations (`store_claim`, `store_update_many`, `store_close_many`, `store_reopen_many`, `store_delete_many`, `store_dep_add`, `store_dep_rm`, `store_dep_list`).
 - `store/meta.blood` — Labels, comments, persistent memories, and project KV store.
-- `store/sync.blood` — Strict transactional JSONL `import`, lossless NDJSON `export`, and atomic `.beads/bleeds-backup/` snapshots.
+- `store/sync.blood` — Strict transactional JSONL `import`, lossless NDJSON `export`, and atomic `.bleeds/bleeds-backup/` snapshots.
 - `store/diag.blood` — `store_doctor`, `store_stale`, and `store_graph`.
 - `cli/{util,system,read,write,meta}.blood` & `main.blood` — Drop-in `bd` flag parser (`--flag value`, `--flag=value`, attached short flags `-n0`/`-p1`/`-tbug`, `--body-file`, `--stdin`) and subcommand dispatch.
 - `bleeds_tests.blood` — Deterministic unit tests, `bsqlite` on `std.sys.MemFs` + `std.sys.Clock.Fixed`, real `TempDir` persistence & migration tests, and Blood Tape coverage-guided fuzz tests.

@@ -210,10 +210,10 @@
           <ol>
             <li><strong>0:00 — Context Amnesia:</strong> Your AI agent just forgot the whole plan. Context compacted, chat TODOs gone. Chat history is not a database.</li>
             <li><strong>0:06 — The Old Stack Tax:</strong> 144 MB Go plus Dolt binary stack on disk, plus a 545 MB background Dolt daemon in RAM, taking 823 ms just to plan parallel work lanes.</li>
-            <li><strong>0:13 — Enter Bleeds:</strong> A local SQLite memory card for AI coding agents written in pure Blood. 5.5 MB single native binary, 0 MB daemon RAM, 1 file inside .beads/.</li>
+            <li><strong>0:13 — Enter Bleeds:</strong> A local SQLite memory card for AI coding agents written in pure Blood. 5.5 MB single native binary, 0 MB daemon RAM, 1 file inside .bleeds/.</li>
             <li><strong>0:20 — Speed That Feels Like Hardware:</strong> 80-issue repo benchmark (median of 7 runs): status drops from 381 ms to 6.4 ms (60x faster), ready drops from 224 ms to 6.8 ms (33x faster), ready plus work lanes drops from 823 ms to 6.7 ms (122x faster).</li>
             <li><strong>0:27 — 16 Parallel Agents, 1 Bead:</strong> Linear OS file locks plus BEGIN IMMEDIATE compare-and-swap. 1 winner, 15 clean rejects, 0 lock errors, 0 corruption.</li>
-            <li><strong>0:34 — Keep Every bd Command:</strong> Works with Claude Code hooks, Codex, AGENTS.md, linked git worktrees, and auto-migrates existing .beads/ JSONL backups cleanly.</li>
+            <li><strong>0:34 — Keep Every bd Command:</strong> Works with Claude Code hooks, Codex, AGENTS.md, linked git worktrees, and auto-migrates existing .bleeds/ JSONL backups cleanly.</li>
             <li><strong>0:40 — One-Line Install:</strong> Run curl -fsSL https://bleeds.wynter.ai/install.sh | sh. Pure Blood, local SQLite, drop-in bd, zero daemon.</li>
           </ol>
         </details>
@@ -279,7 +279,7 @@
         <div class="centered-head">
           <h2 id="act2-h2" class="section-title">Every repo is its own crystal tower.</h2>
           <p class="lead">
-            Remember watching save-game towers rise out of the PlayStation 2 startup mist? Bleeds keeps each repository's entire task graph self-contained in <code>.beads/bleeds.db</code>, shared cleanly across linked git worktrees with zero shared server lockups.
+            Remember watching save-game towers rise out of the PlayStation 2 startup mist? Bleeds keeps each repository's entire task graph self-contained in <code>.bleeds/bleeds.db</code>, shared cleanly across linked git worktrees with zero shared server lockups.
           </p>
         </div>
 
@@ -297,7 +297,7 @@
           <article class="card">
             <span class="step-num">AUTO-MIGRATION</span>
             <h3>Instant upgrade from Beads</h3>
-            <p>Open any existing <code>.beads/</code> repo. Bleeds atomically imports legacy JSONL backups via temp-DB build and rename on the first command, keeping your original backup untouched.</p>
+            <p>Open any existing <code>.bleeds/</code> repo. Bleeds atomically imports legacy JSONL backups via temp-DB build and rename on the first command, keeping your original backup untouched.</p>
           </article>
         </div>
       </div>
@@ -528,6 +528,6 @@ install -m 755 ./bleeds ~/.local/bin/bleeds</code></pre>
       </nav>
     </div>
   </footer>
-  <script defer src="/assets/bleeds-977d5d7697.js"></script>
+  <script defer src="/assets/bleeds-fe598aadb3.js"></script>
 </body>
 </html>

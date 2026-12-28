@@ -8,7 +8,7 @@ Website, interactive demo, and docs: **[bleeds.wynter.ai](https://bleeds.wynter.
 
 AI coding agents lose track of multi-step work across sessions, compactions, and parallel branches. Beads (`bd`) solves that with a repo-local task graph, but upstream `bd 0.60` bundles a 33 MB Go CLI + 111 MB Dolt binary + a resident `dolt sql-server` daemon (~140–585 MB RAM).
 
-`bleeds` keeps the exact repo-local `.beads/` workflow and CLI contract while replacing Dolt with pure-Blood SQLite 3 (`bsqlite`) and compiler-checked linear OS file locks (`std.sys.Fs.Lock`):
+`bleeds` keeps the exact repo-local `.bleeds/` workflow and CLI contract while replacing Dolt with pure-Blood SQLite 3 (`bsqlite`) and compiler-checked linear OS file locks (`std.sys.Fs.Lock`):
 
 | Metric | `bd 0.60` + Dolt | `bleeds` (`bsqlite`) | Delta |
 | --- | ---: | ---: | ---: |
@@ -27,7 +27,7 @@ AI coding agents lose track of multi-step work across sessions, compactions, and
 curl -fsSL https://bleeds.wynter.ai/install.sh | sh
 ```
 
-To also wire `bd` as a drop-in symlink (safely backing up any existing `bd` to `~/.local/bin/bd-dolt` without touching `.beads/dolt/` or `.beads/backup/`):
+To also wire `bd` as a drop-in symlink (safely backing up any existing `bd` to `~/.local/bin/bd-dolt` without touching `.bleeds/dolt/` or `.bleeds/backup/`):
 
 ```sh
 curl -fsSL https://bleeds.wynter.ai/install.sh | sh -s -- --as-bd
@@ -45,7 +45,7 @@ just install
 ## Quick Start
 
 ```sh
-# Initialize .beads/bleeds.db inside any repo
+# Initialize .bleeds/bleeds.db inside any repo
 bleeds init --prefix app
 
 # Create tasks with priorities, epics, dependencies, and parallel Work Lanes
@@ -66,10 +66,10 @@ bleeds prime
 
 ## Drop-In Compatibility
 
-- **Claude Code hooks:** `bd prime` exits silently with code `0` outside `.beads/` repos and injects status, ready tasks, and persistent memories inside repos.
-- **Git worktrees:** Linked git worktrees automatically resolve and share the primary repository's `.beads/bleeds.db`.
-- **Legacy JSONL auto-bootstrap:** Opening a repo that has `.beads/backup/issues.jsonl` or `.beads/issues.jsonl` atomically imports the freshest source into `.beads/bleeds.db` (while `--readonly` strictly refuses writes and works on `0555` read-only mounts).
-- **Safe backups:** `bleeds backup` writes JSONL snapshots to `.beads/bleeds-backup/` (auto-added to `.beads/.gitignore`) and never overwrites Dolt's `.beads/backup/`.
+- **Claude Code hooks:** `bd prime` exits silently with code `0` outside `.bleeds/` repos and injects status, ready tasks, and persistent memories inside repos.
+- **Git worktrees:** Linked git worktrees automatically resolve and share the primary repository's `.bleeds/bleeds.db`.
+- **Legacy JSONL auto-bootstrap:** Opening a repo that has `.bleeds/backup/issues.jsonl` or `.bleeds/issues.jsonl` atomically imports the freshest source into `.bleeds/bleeds.db` (while `--readonly` strictly refuses writes and works on `0555` read-only mounts).
+- **Safe backups:** `bleeds backup` writes JSONL snapshots to `.bleeds/bleeds-backup/` (auto-added to `.bleeds/.gitignore`) and never overwrites Dolt's `.bleeds/backup/`.
 - **Explicit non-goals:** See [`VERIFY.md`](./VERIFY.md) for the exact scope boundaries vs upstream Dolt Beads (`dolt push/pull`, `$EDITOR` interactive editing, etc.).
 
 ## Architecture
@@ -105,7 +105,7 @@ Environment variables are optional and documented in [`.env.example`](./.env.exa
 
 ## Rollback
 
-If you installed with `--as-bd`, your previous `bd` binary is preserved at `~/.local/bin/bd-dolt` and existing `.beads/dolt/` + `.beads/backup/` directories remain untouched.
+If you installed with `--as-bd`, your previous `bd` binary is preserved at `~/.local/bin/bd-dolt` and existing `.bleeds/dolt/` + `.bleeds/backup/` directories remain untouched.
 
 ## License
 

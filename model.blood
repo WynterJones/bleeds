@@ -17,7 +17,7 @@ pub enum BeadsError {
 
 pub fn format_error(e: BeadsError) -> str {
     match e {
-        .NotInitialized => "bleeds is not initialized in this repository (run `bleeds init` or migrate existing `.beads` data)"
+        .NotInitialized => "bleeds is not initialized in this repository (run `bleeds init` or migrate existing `.bleeds` data)"
         .ReadOnly { op } => "operation '$op' refused in --readonly mode"
         .NotFound { id } => "not found: $id"
         .AlreadyClaimed { id, by } => "issue $id is already claimed by $by"

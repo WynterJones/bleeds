@@ -84,13 +84,13 @@ def eval_dropin_parity() -> dict[str, Any]:
         checks.append({"name": name, "ok": bool(ok), "detail": detail})
 
     with tempfile.TemporaryDirectory(prefix="bleeds-eval-parity-") as tmp:
-        # 1. Claude hook outside .beads -> silent exit 0
+        # 1. Claude hook outside .bleeds -> silent exit 0
         r_out = run_cmd([BLEEDS, "prime"], cwd=tmp)
         check("claude_hook_prime_outside_repo", r_out.returncode == 0 and r_out.stdout == "", f"rc={r_out.returncode} len={len(r_out.stdout)}")
 
         # 2. Init + dolt remote list (Farmwork reconcileLocalOnlyBeadsDocs)
         r_init = run_cmd([BLEEDS, "init", "--prefix", "ev", "--quiet"], cwd=tmp)
-        check("farmwork_init_quiet", r_init.returncode == 0 and os.path.exists(os.path.join(tmp, ".beads", "bleeds.db")))
+        check("farmwork_init_quiet", r_init.returncode == 0 and os.path.exists(os.path.join(tmp, ".bleeds", "bleeds.db")))
 
         r_dolt = run_cmd([BLEEDS, "dolt", "remote", "list"], cwd=tmp)
         check("farmwork_dolt_remote_list", r_dolt.returncode == 0 and "no remotes" in r_dolt.stdout.lower())
@@ -205,9 +205,9 @@ def eval_dropin_parity() -> dict[str, Any]:
             r_hk.returncode == 0 and r_sy.returncode == 0
             and r_bs.returncode == 0 and json.loads(r_bs.stdout).get("exists") is True
             and r_bad_b.returncode != 0
-            and os.path.exists(os.path.join(tmp, ".beads", "bleeds-backup", "issues.jsonl"))
-            and os.path.exists(os.path.join(tmp, ".beads", "bleeds-backup", "kv.jsonl"))
-            and not os.path.exists(os.path.join(tmp, ".beads", "issues.jsonl")),
+            and os.path.exists(os.path.join(tmp, ".bleeds", "bleeds-backup", "issues.jsonl"))
+            and os.path.exists(os.path.join(tmp, ".bleeds", "bleeds-backup", "kv.jsonl"))
+            and not os.path.exists(os.path.join(tmp, ".bleeds", "issues.jsonl")),
         )
 
         # 16. Flag-value safety (`--description '--json' -p 1`), JSON escaping on quotes, --readonly, delete preview
@@ -282,7 +282,7 @@ def eval_dropin_parity() -> dict[str, Any]:
         )
 
         # 17c. Dual-audit regression checks: --force=false, --readonly on chmod 0555 dir & hooks,
-        # .beads/.gitignore auto-append, --body-file -, multi-status/label CSV, expired defer,
+        # .bleeds/.gitignore auto-append, --body-file -, multi-status/label CSV, expired defer,
         # parent cleanup on dep remove / force delete, self-dep guard, escaped backup status JSON!
         r_f_false = run_cmd([BLEEDS, "delete", t2_id, "--force=false", "--readonly", "--json"], cwd=tmp)
         f_false_ok = r_f_false.returncode == 0 and json.loads(r_f_false.stdout).get("dry_run") is True
@@ -314,9 +314,9 @@ def eval_dropin_parity() -> dict[str, Any]:
         q_bs_ok = r_q_bs.returncode == 0 and '"' in json.loads(r_q_bs.stdout).get("backup_dir", "")
         # Read-only directory query test
         ro_dir = os.path.join(tmp, "ro_mount")
-        ro_beads = os.path.join(ro_dir, ".beads")
+        ro_beads = os.path.join(ro_dir, ".bleeds")
         os.makedirs(ro_beads, exist_ok=True)
-        shutil.copy2(os.path.join(tmp, ".beads", "bleeds.db"), os.path.join(ro_beads, "bleeds.db"))
+        shutil.copy2(os.path.join(tmp, ".bleeds", "bleeds.db"), os.path.join(ro_beads, "bleeds.db"))
         os.chmod(os.path.join(ro_beads, "bleeds.db"), 0o444)
         os.chmod(ro_beads, 0o555)
         try:
@@ -325,8 +325,8 @@ def eval_dropin_parity() -> dict[str, Any]:
         finally:
             os.chmod(ro_beads, 0o755)
             os.chmod(os.path.join(ro_beads, "bleeds.db"), 0o644)
-        # Existing .beads/.gitignore without bleeds-backup/ gets auto-appended on backup
-        gi_path = os.path.join(tmp, ".beads", ".gitignore")
+        # Existing .bleeds/.gitignore without bleeds-backup/ gets auto-appended on backup
+        gi_path = os.path.join(tmp, ".bleeds", ".gitignore")
         with open(gi_path, "w") as fp:
             fp.write("*.db\n")
         run_cmd([BLEEDS, "backup"], cwd=tmp)
@@ -355,7 +355,7 @@ def eval_dropin_parity() -> dict[str, Any]:
         r_all_false = run_cmd([BLEEDS, "list", "--all=false", "--json"], cwd=tmp)
         all_false_ok = r_all_false.returncode == 0 and all(x["status"] != "closed" for x in json.loads(r_all_false.stdout))
         r_wij_false = run_cmd([BLEEDS, "backup", "--write-issues-jsonl=false"], cwd=tmp)
-        wij_ok = r_wij_false.returncode == 0 and not os.path.exists(os.path.join(tmp, ".beads", "issues.jsonl"))
+        wij_ok = r_wij_false.returncode == 0 and not os.path.exists(os.path.join(tmp, ".bleeds", "issues.jsonl"))
 
         # Epic blocked by 2 own children AND a grandchild must NOT deadlock children/grandchildren
         ep_dl = json.loads(run_cmd([BLEEDS, "create", "Epic DL", "-t", "epic", "--json"], cwd=tmp).stdout)["id"]
@@ -416,10 +416,10 @@ def eval_dropin_parity() -> dict[str, Any]:
 
         # init over legacy backup preserves existing issues; recovery prefers fresher backup/ over stale root issues.jsonl
         rec_dir = os.path.join(tmp, "recovery_freshest")
-        os.makedirs(os.path.join(rec_dir, ".beads", "backup"), exist_ok=True)
-        with open(os.path.join(rec_dir, ".beads", "issues.jsonl"), "w") as fp:
+        os.makedirs(os.path.join(rec_dir, ".bleeds", "backup"), exist_ok=True)
+        with open(os.path.join(rec_dir, ".bleeds", "issues.jsonl"), "w") as fp:
             fp.write('{"id":"rc-1","title":"Stale root","status":"open","priority":2,"issue_type":"task","created_at":"2026-12-01T00:00:00Z","updated_at":"2026-12-21T00:00:00Z"}\n')
-        with open(os.path.join(rec_dir, ".beads", "backup", "issues.jsonl"), "w") as fp:
+        with open(os.path.join(rec_dir, ".bleeds", "backup", "issues.jsonl"), "w") as fp:
             fp.write('{"id":"rc-1","title":"Fresh 1","status":"open","priority":2,"issue_type":"task","created_at":"2026-12-01T00:00:00Z","updated_at":"2026-12-24T00:00:00Z"}\n')
             fp.write('{"id":"rc-2","title":"Fresh 2","status":"open","priority":2,"issue_type":"task","created_at":"2026-12-02T00:00:00Z","updated_at":"2026-12-24T00:00:00Z"}\n')
         r_init_leg = run_cmd([BLEEDS, "init", "--prefix", "rc", "--json"], cwd=rec_dir)
@@ -435,7 +435,7 @@ def eval_dropin_parity() -> dict[str, Any]:
             f"cf={cf_obj.get('status')} lbl={lbl_csv_ok}/{lbl_removed_ok} af={all_false_ok} wij={wij_ok} dl={epic_nondeadlock_ok} pin={pinned_nonblock_ok} dep={dep_dir_tree_ok} par={parent_cycle_ok} def={defer_ok} bd={beads_dir_ok} rec={rec_tot}",
         )
 
-        # 18. Linked git worktree shares main repo .beads/bleeds.db
+        # 18. Linked git worktree shares main repo .bleeds/bleeds.db
         wt_main = os.path.join(tmp, "wt_main")
         wt_link = os.path.join(tmp, "wt_link")
         os.makedirs(wt_main, exist_ok=True)
@@ -451,14 +451,14 @@ def eval_dropin_parity() -> dict[str, Any]:
         run_cmd(["git", "worktree", "add", "-q", wt_link, "-b", "wt-branch"], cwd=wt_main)
         r_wt = run_cmd([BLEEDS, "status", "--json"], cwd=wt_link)
         wt_total = json.loads(r_wt.stdout).get("summary", {}).get("total_issues", -1) if r_wt.returncode == 0 else -1
-        check("git_worktree_shares_main_db", r_wt.returncode == 0 and wt_total == 1 and not os.path.exists(os.path.join(wt_link, ".beads", "bleeds.db")), f"total={wt_total}")
+        check("git_worktree_shares_main_db", r_wt.returncode == 0 and wt_total == 1 and not os.path.exists(os.path.join(wt_link, ".bleeds", "bleeds.db")), f"total={wt_total}")
 
         # 19. 12-process concurrent auto-bootstrap storm from legacy bd 0.60 backup (80 issues)
         mig_dir = os.path.join(tmp, "legacy_repo")
-        generate_benchmark_backup(pathlib.Path(mig_dir) / ".beads" / "backup", count=80, prefix="bm")
+        generate_benchmark_backup(pathlib.Path(mig_dir) / ".bleeds" / "backup", count=80, prefix="bm")
         # First verify --readonly does NOT auto-create DB
         r_ro_boot = run_cmd([BLEEDS, "--readonly", "status", "--json"], cwd=mig_dir)
-        ro_no_create = r_ro_boot.returncode != 0 and not os.path.exists(os.path.join(mig_dir, ".beads", "bleeds.db"))
+        ro_no_create = r_ro_boot.returncode != 0 and not os.path.exists(os.path.join(mig_dir, ".bleeds", "bleeds.db"))
 
         def boot_worker(_idx: int) -> tuple[int, int]:
             r = run_cmd([BLEEDS, "status", "--json"], cwd=mig_dir, timeout=15)
@@ -476,12 +476,12 @@ def eval_dropin_parity() -> dict[str, Any]:
 
 def eval_latency_and_import(bench_repo: str | None, v1_bin: str | None) -> dict[str, Any]:
     with tempfile.TemporaryDirectory(prefix="bleeds-eval-perf-") as tmp:
-        ext_backup = os.path.join(bench_repo, ".beads", "backup") if bench_repo else ""
+        ext_backup = os.path.join(bench_repo, ".bleeds", "backup") if bench_repo else ""
         if bench_repo and os.path.isdir(ext_backup):
-            shutil.copytree(ext_backup, os.path.join(tmp, ".beads", "backup"))
+            shutil.copytree(ext_backup, os.path.join(tmp, ".bleeds", "backup"))
             fixture_kind = "external_repo"
         else:
-            generate_benchmark_backup(pathlib.Path(tmp) / ".beads" / "backup", count=80, prefix="bm")
+            generate_benchmark_backup(pathlib.Path(tmp) / ".bleeds" / "backup", count=80, prefix="bm")
             fixture_kind = "deterministic_80_issue_fixture"
 
         # Warm auto-bootstrap once
@@ -539,7 +539,7 @@ def eval_latency_and_import(bench_repo: str | None, v1_bin: str | None) -> dict[
         return {
             "fixture": fixture_kind,
             "auto_bootstrap_80_issues_ms": boot_ms,
-            "db_size_kb": round(os.path.getsize(os.path.join(tmp, ".beads", "bleeds.db")) / 1024.0, 1),
+            "db_size_kb": round(os.path.getsize(os.path.join(tmp, ".bleeds", "bleeds.db")) / 1024.0, 1),
             "benchmarks": results,
         }
 
@@ -568,7 +568,7 @@ def eval_concurrency() -> dict[str, Any]:
             create_res = list(pool.map(create_worker, range(16)))
         creates_ok = sum(1 for r in create_res if r[1] == 0)
 
-        db_file = os.path.join(tmp, ".beads", "bleeds.db")
+        db_file = os.path.join(tmp, ".bleeds", "bleeds.db")
         sq = run_cmd(["sqlite3", db_file, "PRAGMA integrity_check; SELECT COUNT(*) FROM issues;"])
         sq_lines = sq.stdout.strip().splitlines()
         doc = json.loads(run_cmd([BLEEDS, "doctor", "--json"], cwd=tmp).stdout)
@@ -623,7 +623,7 @@ def eval_footprint() -> dict[str, Any]:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--save", help="Write JSON scorecard to this path")
-    ap.add_argument("--bench-repo", default=os.environ.get("BLEEDS_BENCH_REPO", ""), help="Optional existing .beads repo for head-to-head v1 comparison")
+    ap.add_argument("--bench-repo", default=os.environ.get("BLEEDS_BENCH_REPO", ""), help="Optional existing .bleeds repo for head-to-head v1 comparison")
     ap.add_argument("--v1-bin", default="", help="Optional path to legacy bd-dolt binary")
     args = ap.parse_args()
 
