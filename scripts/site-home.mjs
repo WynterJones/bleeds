@@ -5,7 +5,7 @@ export function buildHomePage(renderPage) {
     'Give Claude Code, Codex, and parallel agents a 6.5 ms local SQLite task graph inside your repo. Pure-Blood drop-in replacement for Beads (bd), zero daemon.',
   canonical: 'https://bleeds.wynter.ai/',
   activeKey: 'home',
-  extraHead: `<script defer src="/cels/cels-player.js"></script>`,
+  extraHead: `<script defer type="module" src="/cels/cels-player.js"></script>`,
   jsonLd: {
     '@context': 'https://schema.org',
     '@type': 'SoftwareApplication',
