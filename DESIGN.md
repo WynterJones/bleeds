@@ -50,7 +50,8 @@
 - Zero horizontal overflow at 375px, 768px, and 1440px (`scrollWidth <= clientWidth`).
 - Centered headings and subheadlines use `text-wrap: balance` with zero orphan single-word last lines.
 - Body and primary CTA contrast >= 4.5:1 (`#ffffff` on crimson `#be123c -> #9f1239`, ~6.6:1).
-- Header nav uses accessible popover mobile menu, active page indicator, `Calm Mode` toggle (`white-space: nowrap`), and overhanging transparent `BLEEDS` brand mark with zero layout overlap.
+- Header nav uses accessible popover mobile menu, solid filled tactile active nav buttons (zero bottom-border accent bars), `Calm Mode` toggle (`white-space: nowrap`), and a large `-3deg` overhanging transparent `BLEEDS` sticker logo (`width: clamp(220px, 22vw, 308px)` desktop) breaking across the fixed-height header hairline with zero layout overlap.
+- `break header_actions.covered on .brand-sticker because the -3deg overhanging BLEEDS sticker intentionally breaks across the fixed-height header bottom hairline`
 - Interactive `<cels-player>` hero includes real `<img fetchpriority="high">` poster fallback with `contain: layout size` (CLS = 0) and updates inspector card on node clicks.
 - 45s typography video player uses `preload="none"`, explicit `1280x720` dimensions, working chapter scrub/play/mute/speed controls, and full text transcript.
 - Psychoscript scroll effects animate compositor-only properties and stop cleanly under Calm Mode or `prefers-reduced-motion: reduce`.

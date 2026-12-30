@@ -54,7 +54,7 @@ function renderHeader(activeKey) {
   <header class="site-header">
     <div class="wrap nav-bar">
       <a class="brand-link" href="/" aria-label="Bleeds home">
-        <img class="brand-sticker" src="/img/brand/bleeds-logo.webp" alt="BLEEDS" width="178" height="58" decoding="async" />
+        <img class="brand-sticker" src="/img/brand/bleeds-logo.webp" alt="BLEEDS" width="720" height="235" decoding="async" />
       </a>
       <nav aria-label="Primary">
         <ul class="nav-links">
