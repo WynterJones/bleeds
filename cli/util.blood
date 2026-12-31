@@ -287,10 +287,11 @@ priv fn render_prime_output(db_path: str, readonly: bool) needs { std.sys.Fs, st
     let mems = store_memories(db_path, "", readonly)?
 
     let buf = std.bytes.Bytes.with_capacity(2048)
-    buf.push_str("# Beads Workflow Context (bleeds $VERSION · bsqlite)\n\n")
-    buf.push_str("> **Context Recovery**: Auto-injected by `bd prime` (`bleeds prime`) on SessionStart & PreCompact.\n")
+    buf.push_str("# Bleeds Workflow Context (bleeds $VERSION)\n\n")
+    buf.push_str("> **Context Recovery**: Auto-injected by `bleeds prime` on SessionStart & PreCompact.\n")
     buf.push_str("> **Project Status**: ${summary.total_issues} total · ${summary.open_issues} open · ${summary.ready_issues} ready · ${summary.in_progress_issues} in_progress · ${summary.blocked_issues} blocked · ${summary.closed_issues} closed\n\n")
     buf.push_str("## Core Rules\n")
+    buf.push_str("- The tracker is **Bleeds** (`bleeds`). `bd` is its short alias, not the older Beads tool. Call it Bleeds.\n")
     buf.push_str("- Track active agent tasks & dependencies via `bd ready`, `bd create`, `bd update <id> --claim`, `bd close <id>`.\n")
     buf.push_str("- Persist cross-session repo insights via `bd remember \"insight\" --key slug` (search: `bd memories`).\n")
     buf.push_str("- Local SQLite (`.bleeds/bleeds.db`) is updated immediately; run `bd backup` for a JSONL snapshot.\n")

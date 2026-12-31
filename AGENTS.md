@@ -1,6 +1,6 @@
 # bleeds — Agent Instructions
 
-This is a **Blood** package (`package.blood` + `.blood` files) using **Farmwork v3** (`.mcp.json` -> `farmwork mcp`), **Beads/Bleeds** (`.bleeds/`), and a maintained **`justfile`**.
+This is a **Blood** package (`package.blood` + `.blood` files) using **Farmwork v3** (`.mcp.json` -> `farmwork mcp`), **Bleeds** (`.bleeds/`), and a maintained **`justfile`**.
 
 ## Blood Workflow
 - Run `blood guide` for syntax/laws, `blood guide std` for typed stdlib signatures, and `blood guide list` for all topics.
@@ -9,7 +9,7 @@ This is a **Blood** package (`package.blood` + `.blood` files) using **Farmwork 
 
 ## Farmwork v3 Rules
 1. **Checklists = Humans & Big Picture (`_AUDIT/CHECKLIST.md`):** Keep concise (<=30 items) for standards, big plans, and future roadmap. Never put granular tasks in the checklist.
-2. **Beads = Agents & Execution (`.bleeds/`):** Track active work and dependencies via `bd ready` -> claim -> close (or `farmwork_beads`).
+2. **Bleeds = Agents & Execution (`.bleeds/`):** Track active work and dependencies via `bd ready` -> claim -> close (or `farmwork_bleeds`).
 3. **Plan first:** Save non-trivial specs to `_PLANS/` via `farmwork_plan` (`create`) before large edits.
 4. **Maintain `justfile`:** Run `just --list` / `just check`; keep recipes synced when scripts change.
 5. **Explicit state machines:** Model lifecycles with native types/enums and guarded transitions instead of loose boolean flag clusters.
